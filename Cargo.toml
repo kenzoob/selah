@@ -1,0 +1,44 @@
+[package]
+name = "selah"
+version = "1.1.0"
+edition = "2024"
+description = "Jouer en direct à l'église : loops, nappes, effets, VST et presets au clavier"
+license = "MIT"
+repository = "https://github.com/kenzoob/selah"
+build = "build.rs"
+
+[dependencies]
+cpal = "0.18.2"
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "clipboard", "default_fonts", "wayland", "x11"] }
+symphonia = { version = "0.6.1", features = ["mp3", "aac", "isomp4", "aiff", "alac", "caf"] }
+midir = "0.11.2"
+vst3-host = { version = "0.12.0", default-features = false, features = ["process-isolation"] }
+rtrb = "0.4.1"
+rfd = "0.18.0"
+hound = "3.5.1"
+rustfft = "6.4.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+rustysynth = "1.3.8"
+mp3lame-encoder = "0.3.0"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_System_Power", "Win32_Foundation"] }
+
+[build-dependencies]
+cc = "1"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

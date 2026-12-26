@@ -1,0 +1,3 @@
+# L'exécutable Windows embarque ce qu'il lui faut : rien à installer sur le PC.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

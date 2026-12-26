@@ -1,0 +1,282 @@
+//! Les sons de luxe : des banques échantillonnées livrées à côté du logiciel. Chacune ne se
+//! charge que si un son des touches 1 à 8 en a besoin.
+
+use crate::audio_file::Frame;
+use crate::model::SRF;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Effect {
+    Aucun,
+    /// Le son passe doucement d'une oreille à l'autre, comme sur un Rhodes de scène.
+    Balance,
+    Chorus,
+    Phaser,
+    /// Tremblement au même endroit, et un ampli un peu poussé.
+    Soul,
+}
+
+pub struct Luxe {
+    pub name: &'static str,
+    pub file: &'static str,
+    pub program: i32,
+    /// Le son calculé qui le remplace si la banque manque.
+    pub spare: &'static str,
+    pub effect: Effect,
+    pub gain_db: f32,
+    pub cents: f32,
+}
+
+const fn s(name: &'static str, file: &'static str, program: i32, spare: &'static str, gain_db: f32) -> Luxe {
+    Luxe { name, file, program, spare, effect: Effect::Aucun, gain_db, cents: 0.0 }
+}
+
+pub static ALL: [Luxe; 37] = [
+    s("Grand piano", "pianos", 0, "piano", 6.5),
+    s("Piano doux", "pianos", 1, "piano", 6.2),
+    s("Piano feutré", "pianos", 2, "feutre", 7.9),
+    s("Piano de scène", "pianos", 3, "brillant", 7.1),
+    s("Rhodes", "rhodes", 0, "electrique", 4.0),
+    Luxe { effect: Effect::Balance, ..s("Rhodes de scène", "rhodes", 1, "electrique", 3.7) },
+    Luxe { effect: Effect::Chorus, ..s("Rhodes chorus", "rhodes", 2, "electrique", 5.3) },
+    Luxe { effect: Effect::Phaser, ..s("Rhodes phaser", "rhodes", 3, "electrique", 7.9) },
+    s("Wurlitzer", "epianos", 0, "electrique", 5.0),
+    Luxe { effect: Effect::Soul, ..s("Wurlitzer soul", "epianos", 1, "electrique", 6.8) },
+    s("Pianet", "epianos", 2, "electrique", 4.9),
+    s("Grand électrique 80", "epianos", 3, "brillant", 10.3),
+    s("Piano cristal", "synthes", 0, "cristal", 11.0),
+    s("Nappe chaude", "nappe-chaude", 0, "nappe", 10.5),
+    s("Nappe claire", "nappe-claire", 0, "nappe", 10.5),
+    s("Nappe céleste", "nappe-celeste", 0, "nappe", 10.4),
+    s("Chœur ambiant", "nappe-choeur", 0, "choeur", 11.5),
+    s("Cordes vintage", "nappe-cordes", 0, "cordes", 10.3),
+    s("Nappe profonde", "nappe-profonde", 0, "nappe", 11.4),
+    s("Cordes", "cordes", 0, "cordes", 6.0),
+    s("Cordes lentes", "cordes", 1, "cordes", 6.1),
+    s("Violoncelles", "cordes", 2, "cordes", 7.5),
+    Luxe { cents: 16.0, ..s("Violons", "cordes", 3, "cordes", 6.7) },
+    s("Fanfare", "cuivres", 0, "fanfare", 4.5),
+    s("Trompette", "cuivres", 1, "fanfare", 8.9),
+    s("Trombone", "cuivres", 2, "fanfare", 4.8),
+    s("Cor", "cuivres", 3, "fanfare", 8.1),
+    s("Tuba", "cuivres", 4, "fanfare", 7.1),
+    s("Sax ténor", "saxophones", 0, "fanfare", 10.8),
+    s("Sax alto", "saxophones", 1, "fanfare", 11.3),
+    s("Synthé cuivré", "synthes", 1, "cuivres", 16.0),
+    s("Pluck clair", "synthes", 2, "guitare", 16.0),
+    s("Grand synthé", "synthes", 3, "cuivres", 14.2),
+    s("Lead compas", "synthes", 4, "cuivres", 16.0),
+    s("Cloches", "synthes", 5, "cloches", 9.6),
+    s("Harpe", "harpe", 0, "guitare", 10.6),
+    s("Glockenspiel", "harpe", 1, "cloches", 2.9),
+];
+
+/// Les banques de la nappe tenue, dans l'ordre de `model::TIMBRES` à partir du quatrième.
+pub const PADS: [&str; 6] = ["nappe-chaude", "nappe-claire", "nappe-celeste", "nappe-choeur", "nappe-cordes", "nappe-profonde"];
+
+impl Luxe {
+    /// Son adresse dans le projet, la même sur tous les ordinateurs.
+    pub fn path(&self) -> PathBuf {
+        PathBuf::from(format!("sons:{}.sf2", self.file))
+    }
+    pub fn class(&self) -> String {
+        format!("0:{}", self.program)
+    }
+}
+
+/// La fiche d'un son d'après sa banque et son numéro, d'où que vienne le fichier.
+pub fn find(path: &Path, class: &str) -> Option<&'static Luxe> {
+    let file = path.file_stem()?.to_str()?;
+    let file = file.strip_prefix("sons:").unwrap_or(file);
+    ALL.iter().find(|l| l.file == file && l.class() == class)
+}
+
+/// Les endroits où chercher ce qui est livré avec Selah : à côté du programme, dans ses
+/// données, puis là où on l'a trouvé la dernière fois.
+fn places(root: &Path, last: Option<&Path>) -> Vec<PathBuf> {
+    // Sert aux essais : rien d'autre ne doit alors être lu.
+    if let Some(d) = std::env::var_os("SELAH_LIVRAISON") {
+        return vec![d.into()];
+    }
+    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    exe.into_iter().chain([root.into()]).chain(last.map(Into::into)).collect()
+}
+
+pub fn bank(file: &str, root: &Path, last: Option<&Path>) -> Option<PathBuf> {
+    places(root, last).into_iter().map(|d| d.join("Banques").join(format!("{file}.sf2"))).find(|p| p.is_file())
+}
+
+/// Le dossier qui contient toutes les banques, pour s'en souvenir.
+pub fn home(root: &Path, last: Option<&Path>) -> Option<PathBuf> {
+    let full = |d: &PathBuf| ALL.iter().all(|l| d.join("Banques").join(format!("{}.sf2", l.file)).is_file());
+    places(root, last).into_iter().find(full)
+}
+
+pub fn loops(root: &Path, last: Option<&Path>) -> Option<PathBuf> {
+    places(root, last).into_iter().map(|d| d.join("Loops")).find(|d| d.is_dir())
+}
+
+const LINE: usize = 2048;
+
+/// L'effet d'un son, calculé après lui. Rien n'est réservé pendant qu'on joue.
+pub struct Color {
+    kind: Effect,
+    phase: f32,
+    line: Vec<Frame>,
+    at: usize,
+    stages: [[f32; 6]; 2],
+    back: Frame,
+}
+
+impl Color {
+    pub fn new(kind: Effect) -> Self {
+        let line = if kind == Effect::Chorus { vec![[0.0; 2]; LINE] } else { vec![] };
+        Self { kind, phase: 0.0, line, at: 0, stages: [[0.0; 6]; 2], back: [0.0; 2] }
+    }
+    pub fn run(&mut self, buf: &mut [Frame]) {
+        let hz = match self.kind {
+            Effect::Aucun => return,
+            Effect::Balance => 4.6,
+            Effect::Chorus => 0.55,
+            Effect::Phaser => 0.32,
+            Effect::Soul => 5.4,
+        };
+        let step = hz / SRF as f32;
+        for f in buf {
+            self.phase = (self.phase + step).fract();
+            let turn = |p: f32| ((self.phase + p) * std::f32::consts::TAU).sin();
+            match self.kind {
+                Effect::Aucun => {}
+                Effect::Balance => {
+                    let a = 0.38 * turn(0.0);
+                    f[0] *= 1.0 + a;
+                    f[1] *= 1.0 - a;
+                }
+                Effect::Soul => {
+                    let a = 1.0 - 0.2 * (1.0 - turn(0.0));
+                    // Pente 1 au repos : seules les notes fortes s'épaississent.
+                    for x in f {
+                        *x = (*x * 1.6).tanh() / 1.6 * a;
+                    }
+                }
+                Effect::Chorus => {
+                    self.line[self.at] = *f;
+                    // Deux lectures en sens contraire : l'image s'ouvre, le centre reste.
+                    for (c, x) in f.iter_mut().enumerate() {
+                        let ms = 11.0 + 3.2 * turn(c as f32 * 0.5);
+                        let d = ms * SRF as f32 / 1000.0;
+                        let (n, t) = (d as usize, d.fract());
+                        let a = self.line[(self.at + LINE - n) % LINE][c];
+                        let b = self.line[(self.at + LINE - n - 1) % LINE][c];
+                        *x = *x * 0.78 + (a + (b - a) * t) * 0.55;
+                    }
+                    self.at = (self.at + 1) % LINE;
+                }
+                Effect::Phaser => {
+                    for (c, x) in f.iter_mut().enumerate() {
+                        let hz = 620.0 * 2f32.powf(1.35 * turn(c as f32 * 0.12));
+                        let w = std::f32::consts::PI * hz / SRF as f32;
+                        let k = (w - 1.0) / (w + 1.0);
+                        let mut y = *x + self.back[c] * 0.35;
+                        for z in &mut self.stages[c] {
+                            let o = k * y + *z;
+                            *z = y - k * o;
+                            y = o;
+                        }
+                        // Une très petite valeur entretenue ralentirait le processeur.
+                        self.back[c] = if y.abs() < 1e-12 { 0.0 } else { y };
+                        *x = (*x + y) * 0.62;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chaque_son_a_une_adresse_et_un_secours() {
+        for (i, l) in ALL.iter().enumerate() {
+            assert!(std::ptr::eq(find(&l.path(), &l.class()).unwrap(), l), "{}", l.name);
+            assert!(crate::synth::Timbre::find(l.spare).is_some(), "{}", l.name);
+            assert!(ALL[..i].iter().all(|o| o.name != l.name), "{} en double", l.name);
+            assert_eq!(l.path().extension().unwrap(), "sf2");
+        }
+        assert!(PADS.iter().all(|p| ALL.iter().any(|l| l.file == *p)));
+    }
+
+    /// Aucun effet ne change nettement le volume, ne sature, ni ne laisse traîner du son.
+    #[test]
+    fn les_effets_restent_sages() {
+        for kind in [Effect::Balance, Effect::Chorus, Effect::Phaser, Effect::Soul] {
+            let mut c = Color::new(kind);
+            let n = 3 * SRF as usize;
+            let tone = |i: usize| 0.3 * (i as f32 * 330.0 * std::f32::consts::TAU / SRF as f32).sin();
+            let mut b: Vec<Frame> = (0..n).map(|i| [tone(i); 2]).collect();
+            c.run(&mut b);
+            let rms = (b.iter().map(|f| f[0] * f[0] + f[1] * f[1]).sum::<f32>() / n as f32 / 2.0).sqrt();
+            let db = 20.0 * (rms / (0.3 / 2f32.sqrt())).log10();
+            let top = b.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+            println!("{kind:?} {db:+.1} dB, crête {top:.2}");
+            assert!(db.abs() < 4.0 && top < 0.6, "{kind:?}");
+            let mut end = vec![[0f32; 2]; SRF as usize / 2];
+            c.run(&mut end);
+            assert!(end[end.len() - 100..].iter().flatten().all(|v| v.abs() < 1e-4), "{kind:?}");
+        }
+    }
+
+    /// Volume perçu de chaque son, à comparer au piano calculé qui sert de repère.
+    /// SELAH_LIVRAISON=dossier ; SELAH_FILTRE=banque pour n'en mesurer qu'une.
+    #[test]
+    #[ignore]
+    fn volumes_des_sons() {
+        use crate::engine::{BLOCK, Plug};
+        let loud = |p: &mut dyn Plug| {
+            let mut out: Vec<Frame> = vec![];
+            for n in [55u8, 60, 64, 67] {
+                p.midi([0x90, n, 92]);
+            }
+            while out.len() < 3 * SRF as usize {
+                let mut b = [[0f32; 2]; BLOCK];
+                p.process(&mut b);
+                out.extend(b);
+            }
+            let top = out.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+            // Oreille simplifiée : graves atténués sous 150 Hz, aigus relevés au-dessus de 1,5 kHz.
+            let (mut lo, mut hi) = ([0f32; 2], [0f32; 2]);
+            let e: Vec<f32> = out
+                .iter()
+                .map(|f| {
+                    let mut t = 0.0;
+                    for c in 0..2 {
+                        lo[c] += 0.0194 * (f[c] - lo[c]);
+                        let x = f[c] - lo[c];
+                        hi[c] += 0.178 * (x - hi[c]);
+                        t += (x + 0.58 * (x - hi[c])).powi(2);
+                    }
+                    t
+                })
+                .collect();
+            // La demi-seconde la plus forte.
+            let w = SRF as usize / 2;
+            let best = e.chunks(w / 4).map(|c| c.iter().sum::<f32>()).collect::<Vec<_>>().windows(4).map(|v| v.iter().sum::<f32>()).fold(0f32, f32::max);
+            (10.0 * (best / w as f32 / 2.0).log10(), top)
+        };
+        let only = std::env::var("SELAH_FILTRE").unwrap_or_default();
+        if only.is_empty() || only == "repere" {
+            for (t, id, _) in crate::synth::Timbre::ALL {
+                let (v, top) = loud(&mut crate::synth::Synth::new(t));
+                println!("selah:{id:<18} {v:+6.1} dB crête {top:.2}");
+            }
+        }
+        let dir = PathBuf::from(std::env::var("SELAH_LIVRAISON").unwrap()).join("Banques");
+        for l in ALL.iter().filter(|l| only.is_empty() || l.file == only) {
+            let mut f = crate::sf2::plug(&dir.join(format!("{}.sf2", l.file)), Some(&l.class())).unwrap();
+            let (v, top) = loud(&mut f);
+            println!("{:<24} {v:+6.1} dB crête {top:.2} (réglé {:+.1})", l.name, l.gain_db);
+        }
+    }
+}
