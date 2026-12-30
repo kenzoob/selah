@@ -194,6 +194,8 @@ pub struct Preset {
     pub rack: Vec<RackUse>,
     /// Les sons des touches 1 à 8 pour cette louange. Vide : ceux du clavier.
     pub voices: Vec<Option<u32>>,
+    /// Dual et split de cette louange, quand elle a ses propres sons.
+    pub hands: Option<Hands>,
     /// Demi-tons ajoutés à ce que joue le clavier, sans toucher aux boucles.
     pub transpose: i8,
     pub octave: i8,
@@ -218,6 +220,7 @@ impl Default for Preset {
             fx: Fx::default(),
             rack: vec![],
             voices: vec![None; PATCHES],
+            hands: None,
             transpose: 0,
             octave: 0,
             chords: false,
@@ -251,6 +254,9 @@ impl Preset {
         self.shots.resize(SHOTS, None);
         self.bpm = if self.bpm.is_finite() { self.bpm.clamp(30.0, 260.0) } else { 80.0 };
         self.voices.resize(PATCHES, None);
+        if let Some(h) = &mut self.hands {
+            h.repair();
+        }
         self.transpose = self.transpose.clamp(-12, 12);
         self.octave = self.octave.clamp(-3, 3);
         self.rack.retain(|r| r.on || r.gain_db != 0.0);
@@ -296,6 +302,58 @@ impl Insert {
         (Insert::Instruments, "les instruments"),
         (Insert::General, "tout le son"),
     ];
+}
+
+/// Combien de sons le clavier joue à la fois, et où.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    #[default]
+    Simple,
+    /// Deux sons ensemble sur tout le clavier.
+    Dual,
+    /// Un son par main.
+    Split,
+}
+
+/// Le deuxième son et le partage du clavier. Première valeur : le son choisi au chiffre
+/// (main droite en split) ; seconde : l'autre (main gauche en split).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Hands {
+    pub mode: Mode,
+    pub second: Option<u32>,
+    /// Première touche de la main droite.
+    pub at: u8,
+    pub gain_db: [f32; 2],
+    pub octave: [i8; 2],
+}
+impl Default for Hands {
+    fn default() -> Self {
+        Self { mode: Mode::Simple, second: None, at: 55, gain_db: [0.0; 2], octave: [0; 2] }
+    }
+}
+impl Hands {
+    fn repair(&mut self) {
+        self.at = self.at.clamp(1, 127);
+        self.octave.iter_mut().for_each(|o| *o = (*o).clamp(-3, 3));
+        self.gain_db.iter_mut().for_each(|g| *g = if g.is_finite() { g.clamp(-60.0, 12.0) } else { 0.0 });
+    }
+}
+
+/// Un clavier déjà vu, pour le retrouver au prochain branchement.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Known {
+    /// Sa carte d'identité MIDI s'il en donne une, sinon le nom de sa prise.
+    pub key: String,
+    /// Nom donné par le musicien.
+    pub name: Option<String>,
+    /// Première et dernière touches.
+    pub span: Option<(u8, u8)>,
+    /// Les notes de l'accompagnement (canaux 9 à 16) sont ignorées. `None` : selon le clavier.
+    pub solo: Option<bool>,
+    /// Pédale qui marche à l'envers.
+    pub flip: bool,
 }
 
 /// Un instrument dans un son : son volume, sa partie du clavier, son octave.
@@ -349,11 +407,17 @@ pub enum Act {
     Filter,
     Reverb,
     Echo,
+    Cutoff,
+    Resonance,
+    KeysReverb,
+    Dual,
+    Split,
+    Chords,
 }
 impl Act {
     /// Se règle avec un curseur ou une molette, pas avec un bouton.
     pub fn analog(self) -> bool {
-        matches!(self, Act::VolMaster | Act::VolKeys | Act::Filter | Act::Reverb | Act::Echo)
+        matches!(self, Act::VolMaster | Act::VolKeys | Act::Filter | Act::Reverb | Act::Echo | Act::Cutoff | Act::Resonance | Act::KeysReverb)
     }
     pub fn name(self) -> String {
         match self {
@@ -376,14 +440,21 @@ impl Act {
             Act::VolMaster => "Volume général".into(),
             Act::VolKeys => "Volume du clavier".into(),
             Act::Filter => "Filtre des boucles".into(),
-            Act::Reverb => "Réverbération".into(),
-            Act::Echo => "Écho".into(),
+            Act::Reverb => "Réverbération générale".into(),
+            Act::Echo => "Écho des boucles".into(),
+            Act::Cutoff => "Cutoff".into(),
+            Act::Resonance => "Résonance".into(),
+            Act::KeysReverb => "Réverb du clavier".into(),
+            Act::Dual => "Dual".into(),
+            Act::Split => "Split".into(),
+            Act::Chords => "Accords assistés".into(),
         }
     }
     pub fn all() -> Vec<Act> {
         let mut v: Vec<Act> = (0..PATCHES as u8).map(Act::Voice).collect();
         v.extend([Act::NextSong, Act::PrevSong, Act::Play, Act::Tap, Act::Click, Act::Fade, Act::Silence]);
         v.extend([Act::TransposeDown, Act::TransposeUp, Act::OctaveDown, Act::OctaveUp, Act::Record]);
+        v.extend([Act::Dual, Act::Split, Act::Chords, Act::Cutoff, Act::Resonance, Act::KeysReverb]);
         v.extend([Act::VolKeys, Act::VolMaster, Act::Filter, Act::Reverb, Act::Echo]);
         v.extend((0..PRESETS as u8).map(Act::Song));
         v.extend((0..TRACKS as u8).map(Act::Track));
@@ -496,6 +567,12 @@ pub struct Settings {
     pub keys_db: f32,
     /// Toucher : sous 1 plus facile à faire sonner, au-dessus plus dur.
     pub touch: f32,
+    /// Réverbération ajoutée au son du clavier, 0 à 1.
+    pub keys_reverb: f32,
+    /// Claviers déjà rencontrés.
+    pub keyboards: Vec<Known>,
+    /// Le panneau des louanges et des loops est ouvert sur l'écran Jouer.
+    pub loops_open: bool,
     pub binds: Vec<Bind>,
     pub programs: Programs,
     pub midi_out: Option<String>,
@@ -530,6 +607,9 @@ impl Default for Settings {
             azerty: None,
             keys_db: 0.0,
             touch: 1.0,
+            keys_reverb: 0.0,
+            keyboards: vec![],
+            loops_open: false,
             binds: vec![],
             programs: Programs::Sons,
             midi_out: None,
@@ -557,6 +637,8 @@ pub struct Project {
     pub patches: Vec<Patch>,
     /// Les 8 sons communs, pour les louanges qui n'ont pas les leurs.
     pub voices: Vec<Option<u32>>,
+    /// Dual et split, pour les louanges qui n'ont pas les leurs.
+    pub hands: Hands,
     pub settings: Settings,
 }
 
@@ -631,8 +713,13 @@ impl Project {
             }
         };
         self.voices.iter_mut().for_each(known);
+        known(&mut self.hands.second);
+        self.hands.repair();
         for p in self.banks.iter_mut().flat_map(|b| b.presets.iter_mut().flatten()) {
             p.voices.iter_mut().for_each(known);
+            if let Some(h) = &mut p.hands {
+                known(&mut h.second);
+            }
             p.rack.retain(|u| self.rack.iter().any(|s| s.id == u.slot && s.role == Role::Effet));
         }
         if self.banks.is_empty() {
@@ -647,6 +734,10 @@ impl Project {
         self.settings.buffer = self.settings.buffer.clamp(64, 4096);
         self.settings.zoom = self.settings.zoom.clamp(0.6, 2.0);
         self.settings.touch = self.settings.touch.clamp(0.4, 2.0);
+        self.settings.keys_reverb = if self.settings.keys_reverb.is_finite() { self.settings.keys_reverb.clamp(0.0, 1.0) } else { 0.0 };
+        for k in &mut self.settings.keyboards {
+            k.span = k.span.filter(|(a, b)| a < b && *b < 128);
+        }
     }
 }
 

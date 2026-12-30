@@ -75,6 +75,72 @@ impl Filter {
     }
 }
 
+/// Les molettes Cutoff et Résonance d'un clavier, pour n'importe quel son. Au milieu, rien ne
+/// change ; vers la gauche le son s'assourdit, vers la droite il s'éclaircit.
+pub struct Tone {
+    low: [[f32; 2]; 2],
+    peak: [[f32; 2]; 2],
+    air: [f32; 2],
+    cut: f32,
+    res: f32,
+    /// −1 à 1.
+    pub cut_to: f32,
+    /// 0 à 1.
+    pub res_to: f32,
+}
+impl Tone {
+    pub fn new() -> Self {
+        Self { low: [[0.0; 2]; 2], peak: [[0.0; 2]; 2], air: [0.0; 2], cut: 0.0, res: 0.0, cut_to: 0.0, res_to: 0.0 }
+    }
+    pub fn run(&mut self, buf: &mut [[f32; 2]]) {
+        let warp = |hz: f32| (std::f32::consts::PI * hz / SRF as f32).tan();
+        for chunk in buf.chunks_mut(16) {
+            for (v, to) in [(&mut self.cut, self.cut_to), (&mut self.res, self.res_to)] {
+                *v += (to - *v) * 0.02;
+                if (to - *v).abs() < 0.0005 {
+                    *v = to;
+                }
+            }
+            let (k, res) = (self.cut, self.res);
+            if k == 0.0 && res == 0.0 {
+                self.low = [[0.0; 2]; 2];
+                self.peak = [[0.0; 2]; 2];
+                self.air = [0.0; 2];
+                continue;
+            }
+            let hz = 18_000.0 * (180.0f32 / 18_000.0).powf((-k).max(0.0));
+            let dull = (-k * 20.0).clamp(0.0, 1.0);
+            let (g, r) = (warp(hz), 1.41);
+            let h = 1.0 / (1.0 + r * g + g * g);
+            // La bosse suit la coupure, et reste dans l'oreille quand tout est ouvert.
+            let (pg, pr) = (warp(hz.min(4500.0 * (1.0 + k.max(0.0)))), 0.3);
+            let ph = 1.0 / (1.0 + pr * pg + pg * pg);
+            let bump = res * 2.2 * pr;
+            let air = 10f32.powf(k.max(0.0) * 9.0 / 20.0) - 1.0;
+            let a = 1.0 - (-std::f32::consts::TAU * 2800.0 / SRF as f32).exp();
+            for f in chunk {
+                for c in 0..2 {
+                    let s = &mut self.low[c];
+                    let hp = (f[c] - (r + g) * s[0] - s[1]) * h;
+                    let bp = g * hp + s[0];
+                    s[0] = g * hp + bp;
+                    let lp = g * bp + s[1];
+                    s[1] = g * bp + lp;
+                    let x = f[c] + (lp - f[c]) * dull;
+                    let s = &mut self.peak[c];
+                    let hp = (x - (pr + pg) * s[0] - s[1]) * ph;
+                    let bp = pg * hp + s[0];
+                    s[0] = pg * hp + bp;
+                    s[1] += 2.0 * pg * bp;
+                    let x = x + bp * bump;
+                    self.air[c] += (x - self.air[c]) * a;
+                    f[c] = x + (x - self.air[c]) * air;
+                }
+            }
+        }
+    }
+}
+
 const LINES: usize = 8;
 
 /// Grande salle : huit lignes à retard croisées.

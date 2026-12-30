@@ -1,5 +1,6 @@
 //! L'écran de jeu. Un seul chef : les huit sons du clavier, un chiffre chacun.
 
+use super::jeu;
 use super::picker::{Picker, Target};
 use super::style::*;
 use super::style::text;
@@ -9,70 +10,58 @@ use eframe::egui::*;
 
 pub fn show(app: &mut App, ui: &mut Ui, area: Rect) {
     let mut c = Cut(area);
-    let strip = c.top(74.0);
-    transport(app, ui, strip);
-    c.skip(vec2(0.0, 8.0));
+    let strip = c.bottom(60.0);
+    c.0.max.y -= 10.0;
     let head = c.top(H);
     voices_head(app, ui, head);
-    c.skip(vec2(0.0, 6.0));
-    let r = c.top((c.0.height() * 0.22).clamp(104.0, 220.0));
-    voices(app, ui, r);
     c.skip(vec2(0.0, 8.0));
-    let head = c.top(H);
-    board_head(app, ui, head);
-    c.skip(vec2(0.0, 6.0));
-    let r = c.top((c.0.height() * 0.2).clamp(68.0, 130.0));
-    board(app, ui, r);
-    c.skip(vec2(0.0, 10.0));
-    current(app, ui, c.0);
-}
-
-/// Petit réglage sur une ligne : nom − valeur +.
-fn mini(ui: &mut Ui, c: &mut Cut, name: &str, value: &str, lit: bool) -> Option<i8> {
-    let l = look(ui);
-    let w = width(ui, name, T);
-    text(ui, c.left(w + 8.0), Align2::LEFT_CENTER, name, body(T), l.soft);
-    let mut out = None;
-    if button(ui, c.left(30.0), "−", Tone::Plain).clicked() {
-        out = Some(-1);
+    let open = app.core.project.settings.loops_open;
+    if open {
+        let r = c.top((c.0.height() * 0.22).clamp(80.0, 140.0));
+        voices(app, ui, r);
+        c.skip(vec2(0.0, 8.0));
+        let head = c.top(H);
+        board_head(app, ui, head);
+        c.skip(vec2(0.0, 6.0));
+        let r = c.top((c.0.height() * 0.2).clamp(58.0, 110.0));
+        board(app, ui, r);
+        c.skip(vec2(0.0, 8.0));
+        current(app, ui, c.0);
+    } else {
+        let free = c.0.height() - jeu::TALL - 24.0;
+        let r = c.top((free * 0.42).clamp(96.0, 220.0));
+        voices(app, ui, r);
+        c.skip(vec2(0.0, 10.0));
+        let r = c.top(jeu::TALL);
+        jeu::show(app, ui, r);
+        c.skip(vec2(0.0, 14.0));
+        jeu::keyboard(app, ui, c.0);
     }
-    text(ui, c.left(38.0), Align2::CENTER_CENTER, value, digits(21.0), if lit { l.accent } else { l.text });
-    if button(ui, c.left(30.0), "+", Tone::Plain).clicked() {
-        out = Some(1);
-    }
-    c.skip(vec2(20.0, 0.0));
-    out
+    transport(app, ui, strip);
 }
 
 fn voices_head(app: &mut App, ui: &mut Ui, r: Rect) {
     let l = look(ui);
     let mut c = Cut(r);
     let w = text(ui, c.0, Align2::LEFT_CENTER, "Mes sons", body(T_BIG), l.text);
-    c.skip(vec2(w + 24.0, 0.0));
-    let signed = |v: i32| if v > 0 { format!("+{v}") } else { v.to_string().replace('-', "−") };
-    let t = app.core.live.transpose as i32;
-    if let Some(d) = mini(ui, &mut c, "Transposition", &signed(t), t != 0) {
-        app.core.transpose(d);
-    }
-    let o = app.core.live.octave as i32;
-    if let Some(d) = mini(ui, &mut c, "Octave", &signed(o), o != 0) {
-        app.core.octave(d);
-    }
-    let r = c.left(width(ui, "Accords à un doigt", T) + 46.0);
-    tick(ui, r, "Accords à un doigt", &mut app.core.live.chords)
-        .on_hover_text("Une seule touche joue l'accord entier, juste dans la tonalité de la louange");
-    let r = c.right(150.0).shrink2(vec2(0.0, 5.0));
-    volume(ui, r, "Clavier", &mut app.core.project.settings.keys_db, true);
-    c.0.max.x -= 20.0;
-    let label = "Sons propres à cette louange";
-    let r = c.right(width(ui, label, T) + 46.0);
+    c.skip(vec2(w + 20.0, 0.0));
+    jeu::badge(app, ui, &mut c);
     if app.core.at.is_some() {
-        let mut own = app.core.own_voices();
-        if tick(ui, r, label, &mut own)
+        c.0.max.x -= 16.0;
+        let label = "Propres à cette louange";
+        let name = format!("pour « {} »", app.core.live.name);
+        let own = app.core.own_voices();
+        if own {
+            let w = text(ui, c.0, Align2::LEFT_CENTER, &name, body(T), l.soft);
+            c.skip(vec2(w + 16.0, 0.0));
+        }
+        let mut on = own;
+        let r = c.left((width(ui, label, T) + 46.0).min(c.0.width()));
+        if tick(ui, r, label, &mut on)
             .on_hover_text("Décoché : les huit sons sont les mêmes partout. Coché : cette louange a les siens.")
             .clicked()
         {
-            app.core.set_own_voices(own);
+            app.core.set_own_voices(on);
         }
     }
 }
@@ -84,11 +73,14 @@ fn voices(app: &mut App, ui: &mut Ui, r: Rect) {
     let mut put = None;
     let mut swap = None;
     let mut learn = None;
+    let mode = app.core.hands().mode;
+    let second = app.core.second().map(|p| p.id);
     for n in 0..PATCHES {
         let cell = grid(r, 8, 1, 10.0, n);
         let id = app.core.voices().get(n).copied().flatten();
         let patch = id.and_then(|id| app.core.project.patches.iter().find(|p| p.id == id));
         let on = app.core.voice == n && patch.is_some();
+        let other = !on && id.is_some() && id == second;
         let resp = ui.interact(cell, Id::new(("son", n)), Sense::click_and_drag());
         let corner = Rect::from_min_size(pos2(cell.max.x - 38.0, cell.min.y), vec2(38.0, 38.0));
         let more = ui.interact(corner, Id::new(("son-menu", n)), Sense::click());
@@ -131,8 +123,8 @@ fn voices(app: &mut App, ui: &mut Ui, r: Rect) {
         resp.context_menu(&mut menu);
 
         let fill = if on { l.accent } else if patch.is_some() { l.panel } else { l.bg };
-        let line = if on || over { l.accent } else if resp.hovered() { l.soft } else if patch.is_some() { l.panel } else { l.line };
-        ui.painter().rect(cell, BIG, fill, Stroke::new(if over { 2.0 } else { 1.0 }, line), StrokeKind::Inside);
+        let line = if on || over { l.accent } else if other { l.text } else if resp.hovered() { l.soft } else if patch.is_some() { l.panel } else { l.line };
+        ui.painter().rect(cell, BIG, fill, Stroke::new(if over || other { 2.0 } else { 1.0 }, line), StrokeKind::Inside);
         let (ink, soft) = if on { (l.ink, l.ink) } else if patch.is_some() { (l.text, l.soft) } else { (l.faint, l.faint) };
         let m = corner.center();
         let tint = if on_corner { ink } else { soft };
@@ -140,13 +132,13 @@ fn voices(app: &mut App, ui: &mut Ui, r: Rect) {
             ui.painter().circle_filled(m + vec2(d, 0.0), 1.7, tint);
         }
         let mut c = Cut(cell.shrink2(vec2(13.0, 8.0)));
-        let big = (cell.height() * 0.44).clamp(40.0, 84.0);
+        let big = (cell.height() * 0.42).clamp(32.0, 84.0);
         let top = c.top(big);
         let w = text(ui, top, Align2::LEFT_CENTER, &(n + 1).to_string(), digits(big), ink);
-        if let Some(b) = &bound {
+        let part = if on { jeu::tag(mode, 0) } else if other { jeu::tag(mode, 1) } else { "" };
+        if let Some(b) = Some(part).filter(|p| !p.is_empty()).or(bound.as_deref()) {
             let mut t = top;
-            t.min.x += w + 10.0;
-            t.max.x -= 26.0;
+            t.min.x += w + 8.0;
             text(ui, t, Align2::LEFT_CENTER, b, body(T_SMALL), soft);
         }
         let Some(p) = patch else {
@@ -183,27 +175,29 @@ fn voices(app: &mut App, ui: &mut Ui, r: Rect) {
 }
 struct Voice(usize);
 
+/// En bas, tout ce qui touche au rythme, et la porte vers les louanges et leurs loops.
 fn transport(app: &mut App, ui: &mut Ui, r: Rect) {
     let l = look(ui);
     panel(ui, r);
-    let mut c = Cut(r.shrink(10.0));
+    let mut c = Cut(r.shrink2(vec2(10.0, 8.0)));
     let playing = app.core.playing();
+    let slim = vec2(0.0, 5.0);
 
-    let b = c.left(84.0);
+    let b = c.left(64.0);
     if button(ui, b, "", if playing { Tone::Lit } else { Tone::Plain }).on_hover_text("Espace").clicked() {
         app.core.play_stop();
     }
-    play_icon(ui, b.center(), 20.0, playing, if playing { l.ink } else { l.text });
-    c.skip(vec2(16.0, 0.0));
+    play_icon(ui, b.center(), 17.0, playing, if playing { l.ink } else { l.text });
+    c.skip(vec2(12.0, 0.0));
 
     // La mesure : un chiffre par temps, celui qu'on joue s'allume.
     let m = app.meter;
     let beat = app.core.status.beat();
     let n = m.beats as usize;
     let now = (beat.rem_euclid(n as f64)) as usize;
+    let mut beats = Cut(c.left(124.0));
     for i in 0..n {
-        let b = c.left(42.0);
-        c.skip(vec2(4.0, 0.0));
+        let b = grid(beats.0, n, 1, 4.0, i).shrink2(slim);
         let on = playing && i == now;
         let fresh = 1.0 - beat.rem_euclid(1.0) as f32;
         if on {
@@ -212,57 +206,69 @@ fn transport(app: &mut App, ui: &mut Ui, r: Rect) {
             ui.painter().rect_stroke(b, SMALL, Stroke::new(1.0, l.line), StrokeKind::Inside);
         }
         let count = playing && beat < 0.0;
-        text(ui, b, Align2::CENTER_CENTER, &(i + 1).to_string(), digits(26.0), if on { l.ink } else if count { l.accent } else { l.faint });
+        text(ui, b, Align2::CENTER_CENTER, &(i + 1).to_string(), digits(18.0), if on { l.ink } else if count { l.accent } else { l.faint });
     }
-    c.skip(vec2(16.0, 0.0));
+    beats.skip(Vec2::ZERO);
+    c.skip(vec2(14.0, 0.0));
 
     let live = app.core.live.bpm;
     let shown = if live.fract().abs() < 0.05 { format!("{live:.0}") } else { format!("{live:.1}") };
-    if let Some(d) = stepper(ui, c.left(190.0), "tempo", &shown, 108.0) {
+    if let Some(d) = stepper(ui, c.left(136.0), "tempo", &shown) {
         app.core.nudge_bpm(d);
     }
     c.skip(vec2(GAP, 0.0));
-    let r = c.left(66.0).shrink2(vec2(0.0, 11.0));
-    let tap = button(ui, r, "Taper", Tone::Plain).on_hover_text("Tape en rythme, ici ou sur Entrée");
+    let tap = button(ui, c.left(60.0).shrink2(slim), "Taper", Tone::Plain).on_hover_text("Tape en rythme, ici ou sur Entrée");
     if pressed(ui, &tap) {
         app.core.tap();
     }
-    c.skip(vec2(20.0, 0.0));
-    if let Some(d) = stepper(ui, c.left(152.0), "tonalité", NOTES[app.core.live.key as usize], 70.0) {
+    c.skip(vec2(14.0, 0.0));
+    if let Some(d) = stepper(ui, c.left(124.0), "tonalité", NOTES[app.core.live.key as usize]) {
         app.core.nudge_key(d as i32);
     }
-    c.skip(vec2(20.0, 0.0));
-
-    let mut r = Cut(c.left(76.0).shrink2(vec2(0.0, 11.0)));
-    meter_choice(ui, r.left(76.0), &mut app.core.live.meter);
+    c.skip(vec2(14.0, 0.0));
+    let r = c.left(66.0).shrink2(slim);
+    meter_choice(ui, r, &mut app.core.live.meter);
     c.skip(vec2(GAP, 0.0));
     let on = app.core.live.click;
-    if button(ui, c.left(62.0).shrink2(vec2(0.0, 11.0)), "Clic", if on { Tone::Lit } else { Tone::Plain }).on_hover_text("M").clicked() {
+    if button(ui, c.left(52.0).shrink2(slim), "Clic", if on { Tone::Lit } else { Tone::Plain }).on_hover_text("M").clicked() {
         app.core.live.click = !on;
     }
 
-    let mut lv = Cut(c.right(12.0));
+    let open = app.core.project.settings.loops_open;
+    let door = button(ui, c.right(84.0), "Loops", if open { Tone::Lit } else { Tone::Plain });
+    if door.on_hover_text(if open { "Revenir au clavier" } else { "Tes louanges, leurs loops et leurs effets" }).clicked() {
+        app.core.project.settings.loops_open = !open;
+    }
+    c.0.max.x -= 12.0;
     for i in 0..2 {
-        let r = lv.left(5.0);
-        lv.skip(vec2(2.0, 0.0));
+        let r = c.right(5.0);
+        c.0.max.x -= 2.0;
         ui.painter().rect_filled(r, 1.0, l.line);
-        let p = app.core.status.peak(i);
+        let p = app.core.status.peak(1 - i);
         let v = if p <= 0.001 { 0.0 } else { (1.0 + 20.0 * p.log10() / 54.0).clamp(0.0, 1.0) };
         let mut f = r;
         f.min.y = f.max.y - r.height() * v;
         ui.painter().rect_filled(f, 1.0, if app.core.status.limit() < 0.7 { l.bad } else { l.accent });
     }
-    c.0.max.x -= 14.0;
-    if button(ui, c.right(68.0).shrink2(vec2(0.0, 11.0)), "Couper", Tone::Plain).on_hover_text("Échap : tout s'arrête net").clicked() {
+    c.0.max.x -= 10.0;
+    if button(ui, c.right(74.0).shrink2(slim), "Couper", Tone::Plain).on_hover_text("Échap : tout s'arrête net").clicked() {
         app.core.silence();
     }
     c.0.max.x -= GAP;
     let fading = app.core.fading();
-    if button(ui, c.right(68.0).shrink2(vec2(0.0, 11.0)), "Fondu", if fading { Tone::Lit } else { Tone::Plain })
+    if button(ui, c.right(62.0).shrink2(slim), "Fondu", if fading { Tone::Lit } else { Tone::Plain })
         .on_hover_text("Retour arrière : tout s'éteint doucement")
         .clicked()
     {
         app.core.fade_out();
+    }
+    c.0.max.x -= GAP;
+    let on = app.core.live.pad.on;
+    if button(ui, c.right(62.0).shrink2(slim), "Nappe", if on { Tone::Lit } else { Tone::Plain })
+        .on_hover_text("Un accord doux et continu dans la tonalité, sous ce que tu joues")
+        .clicked()
+    {
+        app.core.live.pad.on = !on;
     }
 }
 
@@ -277,20 +283,19 @@ pub fn meter_choice(ui: &mut Ui, r: Rect, m: &mut Meter) {
 }
 
 /// − valeur + ; rend le pas demandé.
-fn stepper(ui: &mut Ui, r: Rect, name: &str, value: &str, w: f32) -> Option<f64> {
+fn stepper(ui: &mut Ui, r: Rect, name: &str, value: &str) -> Option<f64> {
     let l = look(ui);
     let mut c = Cut(r);
     let mut out = None;
-    if button(ui, c.left(36.0).shrink2(vec2(0.0, 11.0)), "−", Tone::Plain).clicked() {
+    if button(ui, c.left(30.0).shrink2(vec2(0.0, 5.0)), "−", Tone::Plain).clicked() {
         out = Some(-1.0);
     }
-    let mut mid = Cut(c.left(w));
-    let cap = mid.bottom(14.0);
-    text(ui, cap, Align2::CENTER_CENTER, name, body(T_SMALL), l.soft);
-    text(ui, mid.0, Align2::CENTER_CENTER, value, digits(34.0), l.text);
-    if button(ui, c.left(36.0).shrink2(vec2(0.0, 11.0)), "+", Tone::Plain).clicked() {
+    if button(ui, c.right(30.0).shrink2(vec2(0.0, 5.0)), "+", Tone::Plain).clicked() {
         out = Some(1.0);
     }
+    let cap = c.bottom(14.0);
+    text(ui, cap, Align2::CENTER_CENTER, name, body(11.0), l.soft);
+    text(ui, c.0, Align2::CENTER_CENTER, value, digits(24.0), l.text);
     out
 }
 

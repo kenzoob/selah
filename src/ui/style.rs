@@ -71,7 +71,11 @@ pub fn install(ctx: &Context) {
     let mut f = FontDefinitions::default();
     f.font_data.insert("instrument".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/InstrumentSans.ttf"))));
     f.font_data.insert("anton".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/Anton.ttf"))));
-    f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "instrument".into());
+    // Le dièse et le bémol manquent aux deux autres : dessinés pour Selah.
+    f.font_data.insert("alterations".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/Alterations.ttf"))));
+    let text = f.families.get_mut(&FontFamily::Proportional).unwrap();
+    text.insert(0, "instrument".into());
+    text.insert(1, "alterations".into());
     let mut chiffres = f.families[&FontFamily::Proportional].clone();
     chiffres.insert(0, "anton".into());
     f.families.insert(FontFamily::Name("chiffres".into()), chiffres);

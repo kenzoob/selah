@@ -1,0 +1,468 @@
+//! Sous les huit sons : ce que font les deux mains, et le clavier tel qu'il est branché.
+
+use super::style::*;
+use super::style::text;
+use crate::app::{App, Tab};
+use crate::clavier;
+use crate::model::*;
+use eframe::egui::*;
+use std::time::Duration;
+
+/// Une hauteur de ligne pour tout le panneau : les trois colonnes s'alignent.
+const ROW: f32 = 28.0;
+const STEP: f32 = 34.0;
+pub const TALL: f32 = STEP * 3.0 + ROW + 24.0;
+
+pub fn signed(v: i32) -> String {
+    if v > 0 { format!("+{v}") } else { v.to_string().replace('-', "−") }
+}
+/// Do3 est le Do du milieu, comme sur les Yamaha.
+fn note(k: u8) -> String {
+    format!("{}{}", NOTES[k as usize % 12], k as i32 / 12 - 2)
+}
+/// La couleur d'une partie : la même sur sa carte, son panneau et ses touches.
+pub fn paint(l: &Look, part: usize) -> Color32 {
+    if part == 0 { l.accent } else { l.text }
+}
+/// Le nom d'une partie, ou rien quand un seul son joue.
+pub fn part_name(mode: Mode, part: usize) -> &'static str {
+    match (mode, part) {
+        (Mode::Simple, _) => "",
+        (Mode::Split, 0) => "main droite",
+        (Mode::Split, _) => "main gauche",
+        (Mode::Dual, 0) => "son principal",
+        (Mode::Dual, _) => "deuxième son",
+    }
+}
+
+/// La même chose en un mot, pour les petites cartes.
+pub fn tag(mode: Mode, part: usize) -> &'static str {
+    match (mode, part) {
+        (Mode::Simple, _) => "",
+        (Mode::Split, 0) => "droite",
+        (Mode::Split, _) => "gauche",
+        (Mode::Dual, 0) => "son 1",
+        (Mode::Dual, _) => "son 2",
+    }
+}
+
+/// Nom à gauche, − valeur + à droite.
+fn counter(ui: &mut Ui, r: Rect, name: &str, value: &str, lit: bool) -> Option<i8> {
+    let l = look(ui);
+    let mut c = Cut(r);
+    let mut out = None;
+    if button(ui, c.right(34.0), "+", Tone::Plain).clicked() {
+        out = Some(1);
+    }
+    text(ui, c.right(44.0), Align2::CENTER_CENTER, value, digits(20.0), if lit { l.accent } else { l.text });
+    if button(ui, c.right(34.0), "−", Tone::Plain).clicked() {
+        out = Some(-1);
+    }
+    text(ui, c.0, Align2::LEFT_CENTER, name, body(T), l.text);
+    out
+}
+
+pub fn show(app: &mut App, ui: &mut Ui, r: Rect) {
+    panel(ui, r);
+    let mut c = Cut(r.shrink(12.0));
+    let left = c.left(244.0);
+    c.skip(vec2(18.0, 0.0));
+    let right = c.right(262.0);
+    c.0.max.x -= 18.0;
+    how(app, ui, left);
+    parts(app, ui, c.0);
+    colour(app, ui, right);
+}
+
+/// Un son, dual, split, transposition, octave, accords.
+fn how(app: &mut App, ui: &mut Ui, r: Rect) {
+    let row = |i: usize| Rect::from_min_size(r.min + vec2(0.0, STEP * i as f32), vec2(r.width(), ROW));
+    let mode = app.core.hands().mode;
+    for (i, (m, name, tip)) in [
+        (Mode::Simple, "Un son", "Un seul son sur tout le clavier"),
+        (Mode::Dual, "Dual", "Deux sons ensemble sous les mêmes doigts"),
+        (Mode::Split, "Split", "Un son pour la main gauche, un autre pour la droite"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = grid(row(0), 3, 1, 6.0, i);
+        if button(ui, b, name, if mode == m { Tone::Lit } else { Tone::Plain }).on_hover_text(tip).clicked() {
+            app.core.set_mode(m);
+        }
+    }
+    let t = app.core.live.transpose as i32;
+    if let Some(d) = counter(ui, row(1), "Transposition", &signed(t), t != 0) {
+        app.core.transpose(d);
+    }
+    let o = app.core.live.octave as i32;
+    if let Some(d) = counter(ui, row(2), "Octave", &signed(o), o != 0) {
+        app.core.octave(d);
+    }
+    let key = NOTES[app.core.live.key as usize];
+    tick(ui, row(3), &format!("Accords à un doigt, en {key}"), &mut app.core.live.chords)
+        .on_hover_text("Une seule touche joue l'accord entier, juste dans la tonalité. En split, seulement à la main gauche.");
+}
+
+/// Les quatre réglages que portent les molettes de la plupart des claviers.
+fn colour(app: &mut App, ui: &mut Ui, r: Rect) {
+    let row = |i: usize| Rect::from_min_size(r.min + vec2(0.0, STEP * i as f32), vec2(r.width(), ROW));
+    let pc = |v: f32| format!("{:.0} %", v * 100.0);
+    volume(ui, row(0), "Volume", &mut app.core.project.settings.keys_db, true);
+    let v = app.core.project.settings.keys_reverb;
+    slide(ui, row(1), "Réverb", &mut app.core.project.settings.keys_reverb, 0.0, &pc(v), v > 0.0);
+    let v = app.core.tone.0;
+    let name = if v == 0.0 { "neutre".into() } else { format!("{} %", signed((v * 100.0).round() as i32)) };
+    let mut p = (v + 1.0) / 2.0;
+    if slide(ui, row(2), "Cutoff", &mut p, 0.5, &name, v != 0.0).on_hover_text("À gauche le son se ferme, à droite il s'éclaircit").changed() {
+        let v = p * 2.0 - 1.0;
+        app.core.tone.0 = if v.abs() < 0.024 { 0.0 } else { v };
+    }
+    let v = app.core.tone.1;
+    slide(ui, row(3), "Résonance", &mut app.core.tone.1, 0.0, &pc(v), v > 0.0);
+}
+
+fn parts(app: &mut App, ui: &mut Ui, r: Rect) {
+    match app.core.hands().mode {
+        Mode::Simple => part(app, ui, r, 0),
+        // La main gauche à gauche ; en dual, le son principal d'abord.
+        m => {
+            let order = if m == Mode::Split { [1, 0] } else { [0, 1] };
+            for (i, p) in order.into_iter().enumerate() {
+                part(app, ui, grid(r, 2, 1, 10.0, i), p);
+            }
+        }
+    }
+}
+
+fn part(app: &mut App, ui: &mut Ui, r: Rect, n: usize) {
+    let l = look(ui);
+    let mode = app.core.hands().mode;
+    let two = mode != Mode::Simple;
+    let patch = if n == 0 { app.core.patch() } else { app.core.second() }.cloned();
+    let chosen = two && app.core.part == n;
+    let resp = ui.interact(r, Id::new(("partie", n)), if two { Sense::click() } else { Sense::hover() });
+    let line = if chosen { paint(l, n) } else if two && resp.hovered() { l.soft } else { l.line };
+    ui.painter().rect(r, BIG, l.bg, Stroke::new(if chosen { 2.0 } else { 1.0 }, line), StrokeKind::Inside);
+    if resp.clicked() {
+        app.core.part = n;
+    }
+    let mut c = Cut(r.shrink2(vec2(12.0, 9.0)));
+    let mut head = Cut(c.top(18.0));
+    let dot = head.left(16.0);
+    ui.painter().circle_filled(dot.left_center() + vec2(4.0, 0.0), 4.0, paint(l, n));
+    let cap = match part_name(mode, n) {
+        "" => "Ce que tu joues".to_owned(),
+        p => {
+            let mut p = p.to_owned();
+            p[..1].make_ascii_uppercase();
+            p
+        }
+    };
+    let w = text(ui, head.0, Align2::LEFT_CENTER, &cap, body(T_SMALL), l.soft);
+    head.skip(vec2(w + 14.0, 0.0));
+    let slots: Vec<&str> = patch
+        .iter()
+        .flat_map(|p| &p.layers)
+        .filter_map(|y| app.core.project.rack.iter().find(|s| s.id == y.slot))
+        .map(|s| s.name.as_str())
+        .collect();
+    let (note, bad) = if n == 1 && app.core.clash() {
+        ("même instrument que l'autre son : il reste muet".to_owned(), true)
+    } else if chosen {
+        ("1 à 8 changent ce son".to_owned(), false)
+    } else {
+        // Le nom de l'instrument n'apprend rien quand c'est aussi celui du son.
+        (slots.iter().filter(|s| patch.as_ref().is_some_and(|p| p.name != **s)).copied().collect::<Vec<_>>().join(" + "), false)
+    };
+    text(ui, head.0, Align2::RIGHT_CENTER, &note, body(T_SMALL), if bad { l.bad } else { l.soft });
+
+    let foot = c.bottom(ROW);
+    let mut mid = Cut(c.0);
+    let slot = mid.right(34.0);
+    let slot = Rect::from_center_size(slot.center(), vec2(34.0, ROW.min(slot.height())));
+    let pick = button(ui, slot, "", Tone::Quiet).on_hover_text("Choisir un autre son");
+    let o = slot.center();
+    let tint = if pick.hovered() { l.text } else { l.soft };
+    ui.painter().add(Shape::convex_polygon(vec![o + vec2(-5.5, -3.0), o + vec2(5.5, -3.0), o + vec2(0.0, 4.0)], tint, Stroke::NONE));
+    let mut take = None;
+    Popup::menu(&pick).show(|ui| {
+        ui.set_max_width(260.0);
+        ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+            for p in &app.core.project.patches {
+                if ui.selectable_label(patch.as_ref().is_some_and(|q| q.id == p.id), &p.name).clicked() {
+                    take = Some(p.id);
+                    ui.close();
+                }
+            }
+        });
+    });
+    let name = patch.as_ref().map_or("Aucun son choisi", |p| p.name.as_str());
+    let size = if two { 21.0 } else { 30.0 };
+    text(ui, mid.0, Align2::LEFT_CENTER, name, body(size), if patch.is_some() { l.text } else { l.faint });
+
+    if two {
+        let mut f = Cut(foot);
+        let h = app.core.hands();
+        let o = h.octave[n] as i32;
+        if let Some(d) = counter(ui, f.left((f.0.width() * 0.52).clamp(150.0, 190.0)), "Oct.", &signed(o), o != 0) {
+            let v = &mut app.core.hands_mut().octave[n];
+            *v = (*v + d).clamp(-3, 3);
+        }
+        f.skip(vec2(10.0, 0.0));
+        let mut g = h.gain_db[n];
+        if volume(ui, f.0, "", &mut g, n == 0).on_hover_text("Le volume de ce son, pour l'équilibrer avec l'autre").changed() {
+            app.core.hands_mut().gain_db[n] = g;
+        }
+    } else if let Some(p) = &patch {
+        let mut f = Cut(foot);
+        if chip(ui, &mut f, "Régler ce son", Tone::Plain).on_hover_text("Ouvre le VST et ses réglages").clicked() {
+            app.tab = Tab::Instruments;
+            app.core.trying = Some(p.id);
+        }
+    }
+    if let Some(id) = take {
+        if n == 1 {
+            app.core.set_second(id);
+        } else {
+            let was = std::mem::replace(&mut app.core.part, 0);
+            let at = app.core.voices().iter().position(|v| *v == Some(id)).unwrap_or_else(|| {
+                let v = app.core.voice;
+                app.core.put_voice(v, Some(id));
+                v
+            });
+            app.core.set_voice(at);
+            app.core.part = was;
+        }
+    }
+}
+
+/// Le clavier branché, son nom, sa taille et ses pédales.
+pub fn badge(app: &mut App, ui: &mut Ui, c: &mut Cut) {
+    let l = look(ui);
+    let (sus, sost, soft) = app.core.status.pedals();
+    let r = c.right(74.0);
+    let b = Rect::from_center_size(pos2(r.max.x - 11.0, r.center().y), vec2(22.0, 10.0));
+    ui.painter().rect_filled(b, 2.0, l.raised);
+    ui.painter().rect_filled(Rect::from_min_size(b.min, vec2(b.width() * sus, b.height())), 2.0, l.accent);
+    text(ui, r.with_max_x(b.min.x - 7.0), Align2::RIGHT_CENTER, "Pédale", body(T_SMALL), if sus > 0.0 { l.text } else { l.soft });
+    ui.interact(r, Id::new("pedale"), Sense::hover()).on_hover_text("S'allume avec ta pédale. À l'envers ? Clique sur le nom du clavier.");
+    for (on, name) in [(sost, "sostenuto"), (soft, "douce")] {
+        if on {
+            c.0.max.x -= 10.0;
+            let w = width(ui, name, T_SMALL);
+            text(ui, c.right(w + 2.0), Align2::RIGHT_CENTER, name, body(T_SMALL), l.accent);
+        }
+    }
+    c.0.max.x -= 14.0;
+
+    let Some((port, board)) = app.core.board().map(|(p, b)| (p, b.clone())) else {
+        let t = "Branche ton clavier, il sera reconnu tout seul";
+        let r = c.right(width(ui, t, T) + 4.0);
+        text(ui, r, Align2::RIGHT_CENTER, t, body(T), l.soft);
+        return;
+    };
+    let t = format!("{} · {} touches", app.core.board_name(&port), board.width());
+    let r = c.right((width(ui, &t, T) + 44.0).min(380.0));
+    let resp = button(ui, r, "", Tone::Plain).on_hover_text("Son nom, sa taille, sa pédale");
+    ui.painter().circle_filled(r.left_center() + vec2(15.0, 0.0), 4.0, l.accent);
+    text(ui, r.with_min_x(r.min.x + 27.0).with_max_x(r.max.x - 10.0), Align2::LEFT_CENTER, &t, body(T), l.text);
+    let id = Id::new("clavier-nom");
+    Popup::menu(&resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_width(300.0);
+        let mut name = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| app.core.board_name(&port));
+        ui.label("Son nom");
+        let e = ui.add(TextEdit::singleline(&mut name).desired_width(280.0).margin(Margin::symmetric(9, 7)));
+        if e.changed() {
+            ui.data_mut(|d| d.insert_temp(id, name.clone()));
+            let n = name.trim().to_owned();
+            app.core.remember(&port, |k| k.name = (!n.is_empty()).then_some(n));
+        }
+        if e.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(id));
+        }
+        ui.label("Nombre de touches");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding = vec2(8.0, 5.0);
+            for (n, span) in clavier::sizes() {
+                if ui.selectable_label(board.span == span, n.to_string()).clicked() {
+                    app.core.remember(&port, |k| k.span = Some(span));
+                }
+            }
+        });
+        ui.separator();
+        let mut solo = app.core.solo(&port);
+        if ui.checkbox(&mut solo, "Ignorer l'accompagnement du clavier").on_hover_text("Ses styles et ses morceaux ne jouent pas dans Selah, seulement tes doigts").changed() {
+            app.core.remember(&port, |k| k.solo = Some(solo));
+        }
+        let mut flip = app.core.known(&port).is_some_and(|k| k.flip);
+        if ui.checkbox(&mut flip, "Ma pédale marche à l'envers").changed() {
+            app.core.remember(&port, |k| k.flip = flip);
+        }
+        if ui.button("Choisir ce que font ses boutons").clicked() {
+            app.tab = Tab::Settings;
+            app.buttons = true;
+            ui.close();
+        }
+    });
+}
+
+/// Place d'une touche blanche ou noire dans le dessin.
+struct Plan {
+    r: Rect,
+    from: i32,
+    w: f32,
+}
+impl Plan {
+    fn new(r: Rect, (a, b): (u8, u8)) -> Self {
+        let n = Self::white(b) - Self::white(a) + 1;
+        Self { r, from: Self::white(a), w: r.width() / n as f32 }
+    }
+    fn white(k: u8) -> i32 {
+        [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6][k as usize % 12] + 7 * (k as i32 / 12)
+    }
+    fn black(k: u8) -> bool {
+        matches!(k % 12, 1 | 3 | 6 | 8 | 10)
+    }
+    fn key(&self, k: u8) -> Rect {
+        let x = self.r.min.x + (Self::white(k) - self.from) as f32 * self.w;
+        if Self::black(k) {
+            Rect::from_min_size(pos2(x + self.w * 0.7, self.r.min.y), vec2(self.w * 0.6, self.r.height() * 0.6))
+        } else {
+            Rect::from_min_size(pos2(x, self.r.min.y), vec2(self.w - 1.5, self.r.height()))
+        }
+    }
+}
+
+/// Le clavier du musicien, à sa taille. Les touches qu'il enfonce s'allument.
+pub fn keyboard(app: &mut App, ui: &mut Ui, r: Rect) {
+    let l = look(ui);
+    let mut c = Cut(r);
+    let head = c.top(24.0);
+    c.skip(vec2(0.0, 6.0));
+    let span = app.core.board().map_or((36, 96), |(_, b)| b.span);
+    let h = app.core.hands();
+    let mode = if app.core.second().is_some() { h.mode } else { Mode::Simple };
+    let bands = c.top(12.0);
+    c.skip(vec2(0.0, 3.0));
+    let plan = Plan::new(c.0, span);
+    let down = app.core.status.keys();
+
+    // La souris joue aussi : pratique pour écouter un son sans clavier branché.
+    let resp = ui.interact(c.0, Id::new("touches"), Sense::click_and_drag());
+    let at = (pressed(ui, &resp) || resp.is_pointer_button_down_on()).then(|| ui.input(|i| i.pointer.interact_pos())).flatten();
+    let hit = at.and_then(|q| {
+        let on = |black: bool| (span.0..=span.1).find(|k| Plan::black(*k) == black && plan.key(*k).contains(q));
+        on(true).or_else(|| on(false))
+    });
+    if hit != app.finger {
+        if let Some(k) = app.finger {
+            app.core.midi.send([0x80, k, 0]);
+        }
+        if let Some(k) = hit {
+            app.core.midi.send([0x90, k, 96]);
+        }
+        app.finger = hit;
+    }
+    if at.is_some() {
+        ui.ctx().request_repaint();
+    }
+
+    let dark = ui.visuals().dark_mode;
+    let part_of = |k: u8| if mode == Mode::Split && k < h.at { 1 } else { 0 };
+    for black in [false, true] {
+        for k in (span.0..=span.1).filter(|k| Plan::black(*k) == black) {
+            let q = plan.key(k).intersect(c.0);
+            let on = down & (1 << k) != 0;
+            let fill = if on { paint(l, part_of(k)) } else if !black { l.raised } else if dark { l.bg } else { l.soft };
+            ui.painter().rect_filled(q, 3.0, fill);
+            if black || (on && part_of(k) == 1) {
+                ui.painter().rect_stroke(q, 3.0, Stroke::new(1.0, if on { l.ink } else { l.line }), StrokeKind::Inside);
+            }
+            // Sur fond clair, une touche noire tenue à gauche serait noire sur gris foncé : on la pointe.
+            if on && black && !dark && part_of(k) == 1 {
+                ui.painter().circle_filled(q.center_bottom() - vec2(0.0, 10.0), 3.5, l.bg);
+            }
+            if !black && k % 12 == 0 && plan.w > 15.0 {
+                let ink = if !on { l.faint } else if part_of(k) == 0 { l.ink } else { l.bg };
+                text(ui, q.with_min_y(q.max.y - 20.0).expand2(vec2(4.0, 0.0)), Align2::CENTER_CENTER, &note(k), body(11.0), ink);
+            }
+        }
+    }
+
+    // Une bande par son, au-dessus des touches qu'il occupe.
+    let band = |x0: f32, x1: f32, y: f32, h: f32, part: usize| {
+        ui.painter().rect_filled(Rect::from_min_max(pos2(x0, y), pos2(x1, y + h)), 2.0, paint(l, part));
+    };
+    let (x0, x1, y) = (bands.min.x, bands.max.x, bands.min.y);
+    let at = h.at.clamp(span.0, span.1);
+    let cut = plan.key(at).min.x;
+    match mode {
+        Mode::Simple => band(x0, x1, y + 6.0, 5.0, 0),
+        Mode::Dual => {
+            band(x0, x1, y, 5.0, 1);
+            band(x0, x1, y + 6.5, 5.0, 0);
+        }
+        Mode::Split => {
+            band(x0, (cut - 5.0).max(x0), y + 6.0, 5.0, 1);
+            band((cut + 4.0).min(x1), x1, y + 6.0, 5.0, 0);
+        }
+    }
+    let mut chord = Cut(head);
+    if mode == Mode::Split {
+        let t = format!("split sur {}", note(at));
+        let w = width(ui, &t, T_SMALL) + 20.0;
+        let x = (cut - w / 2.0).clamp(head.min.x, head.max.x - w);
+        let tag = Rect::from_min_size(pos2(x, head.min.y), vec2(w, 22.0));
+        // On attrape l'étiquette comme le trait.
+        let grip = tag.union(Rect::from_center_size(pos2(cut - 0.5, bands.center().y), vec2(26.0, 40.0)));
+        let g = ui.interact(grip, Id::new("point-split"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+        let g = g.on_hover_text("Glisse pour changer l'endroit où les deux mains se séparent");
+        if g.dragged()
+            && let Some(p) = g.interact_pointer_pos()
+        {
+            let far = |k: &u8| ((plan.key(*k).min.x - p.x).abs() * 10.0) as i32;
+            if let Some(k) = (span.0 + 1..=span.1).min_by_key(far) {
+                app.core.hands_mut().at = k;
+            }
+        }
+        let hot = g.hovered() || g.dragged();
+        ui.painter().vline(cut - 0.75, bands.min.y..=c.0.max.y, Stroke::new(2.0, l.text));
+        ui.painter().rect(tag, SMALL, l.raised, Stroke::new(1.0, if hot { l.text } else { l.line }), StrokeKind::Inside);
+        ui.painter().vline(cut - 0.75, tag.max.y..=bands.min.y, Stroke::new(2.0, l.text));
+        text(ui, tag, Align2::CENTER_CENTER, &t, body(T_SMALL), l.text);
+        chord.0.max.x = tag.min.x - 10.0;
+    }
+    if let Some(n) = clavier::chord(down) {
+        text(ui, chord.0, Align2::LEFT_CENTER, &n, body(T_BIG), l.text);
+    } else if mode != Mode::Split {
+        text(ui, chord.0, Align2::LEFT_CENTER, "Le nom de l'accord s'affiche ici quand tu joues", body(T_SMALL), l.faint);
+    }
+    knob(app, ui, head);
+}
+
+/// Une molette que Selah ne connaît pas vient de tourner : on propose de lui donner un rôle.
+fn knob(app: &mut App, ui: &mut Ui, r: Rect) {
+    let Some((b, _, when)) = &app.core.knob else { return };
+    let (label, when) = (b.label(), *when);
+    let l = look(ui);
+    let mut c = Cut(r);
+    let resp = button(ui, c.right(92.0), "Relier à…", Tone::Plain);
+    c.0.max.x -= 10.0;
+    text(ui, c.0, Align2::RIGHT_CENTER, &format!("Cette molette ({label}) ne fait rien encore"), body(T_SMALL), l.text);
+    let mut act = None;
+    let open = Popup::menu(&resp).show(|ui| {
+        for a in [Act::Cutoff, Act::Resonance, Act::KeysReverb, Act::VolKeys, Act::VolMaster, Act::Filter, Act::Reverb, Act::Echo] {
+            if ui.button(a.name()).clicked() {
+                act = Some(a);
+                ui.close();
+            }
+        }
+    });
+    if let Some(a) = act {
+        app.core.use_knob(a);
+        app.core.say(format!("C'est fait : cette molette règle « {} »", a.name()));
+    } else if open.is_none() && when.elapsed() > Duration::from_secs(12) {
+        app.core.knob = None;
+    }
+}

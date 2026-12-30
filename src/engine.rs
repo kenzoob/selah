@@ -2,7 +2,7 @@
 //! L'interface lui parle par une file de commandes et lit son état dans `Status`.
 
 use crate::audio_file::{Clip, Frame};
-use crate::fx::{Echo, Filter, Limiter, Reverb, Smooth};
+use crate::fx::{Echo, Filter, Limiter, Reverb, Smooth, Tone};
 use crate::input::{Input, InputSet};
 use crate::model::{ClickOut, Insert, Meter, Quantize, Role, SHOTS, SRF, TRACKS};
 use crate::pad::{Drone, Pad};
@@ -56,10 +56,12 @@ pub struct Use {
     pub high: u8,
     /// Décalage propre à cet instrument, en demi-tons.
     pub shift: i32,
+    /// Prend les accords assistés quand ils sont allumés.
+    pub chord: bool,
 }
 impl Use {
     pub fn new(slot: u32, on: bool, gain: f32) -> Self {
-        Self { slot, on, gain, low: 0, high: 127, shift: 0 }
+        Self { slot, on, gain, low: 0, high: 127, shift: 0, chord: true }
     }
 }
 
@@ -108,6 +110,11 @@ pub struct Scene {
     pub keys: Keys,
 }
 
+/// Force d'une note jouée avec la pédale douce.
+pub fn hush(vel: u8, soft: bool) -> u8 {
+    if soft { (vel as f32 * 0.68).round().max(1.0) as u8 } else { vel }
+}
+
 /// Un instrument ou un effet VST vu par le moteur.
 pub trait Plug: Send {
     fn midi(&mut self, msg: [u8; 3]);
@@ -135,6 +142,8 @@ pub enum Cmd {
     Meter(Meter),
     Pad(PadSet),
     Fx(f32, f32, f32),
+    /// Cutoff (−1 à 1), résonance et réverbération (0 à 1) du clavier.
+    Tone(f32, f32, f32),
     Click(bool),
     Play,
     Stop,
@@ -185,6 +194,10 @@ pub struct Status {
     pub notes: AtomicU32,
     /// Compteur de messages MIDI reçus, pour le témoin.
     pub midi: AtomicU32,
+    /// Touches enfoncées en ce moment, telles que le musicien les joue.
+    keys: [AtomicU64; 2],
+    /// Pédales : tenue (0 à 127), puis un bit pour la sostenuto et un pour la douce.
+    pedals: AtomicU32,
     peak: [AtomicU32; 2],
     tracks: [AtomicU32; TRACKS],
     limit: AtomicU32,
@@ -199,6 +212,14 @@ pub struct Status {
 }
 
 impl Status {
+    pub fn keys(&self) -> u128 {
+        self.keys[0].load(Relaxed) as u128 | (self.keys[1].load(Relaxed) as u128) << 64
+    }
+    /// Tenue (0 à 1), sostenuto, douce.
+    pub fn pedals(&self) -> (f32, bool, bool) {
+        let p = self.pedals.load(Relaxed);
+        ((p & 127) as f32 / 127.0, p & 128 != 0, p & 256 != 0)
+    }
     pub fn beat(&self) -> f64 {
         f64::from_bits(self.beat.load(Relaxed))
     }
@@ -318,6 +339,7 @@ struct Rack {
     low: u8,
     high: u8,
     shift: i32,
+    chord: bool,
     /// Notes envoyées par chaque touche tenue : on relâche celles-là, même si la transposition a changé.
     sent: [[u8; 3]; 128],
     /// Combien de touches tiennent chaque note : deux accords peuvent la partager.
@@ -371,6 +393,13 @@ pub struct Engine {
     rack: Vec<Rack>,
     keys: Keys,
     pedal: bool,
+    /// Touches enfoncées, celles que tient la pédale du milieu, et celles déjà lâchées qu'elle fait durer.
+    down: u128,
+    sost: u128,
+    late: u128,
+    pedals: u32,
+    tone: Tone,
+    send_keys: Smooth,
     input: Option<Box<Input>>,
     rec: Option<Box<rtrb::Producer<Stems>>>,
 
@@ -447,6 +476,12 @@ impl Engine {
             rack: Vec::with_capacity(RACK),
             keys: Keys::default(),
             pedal: false,
+            down: 0,
+            sost: 0,
+            late: 0,
+            pedals: 0,
+            tone: Tone::new(),
+            send_keys: Smooth::new(0.0),
             input: None,
             rec: None,
             filter: Filter::new(),
@@ -627,6 +662,11 @@ impl Engine {
                 }
             }
             Cmd::Fx(f, r, e) => self.set_fx(f, r, e),
+            Cmd::Tone(cut, res, rev) => {
+                self.tone.cut_to = cut.clamp(-1.0, 1.0);
+                self.tone.res_to = res.clamp(0.0, 1.0);
+                self.send_keys.go(rev.clamp(0.0, 1.0), 0.05);
+            }
             Cmd::Click(on) => self.click_on = on,
             Cmd::Play => {
                 self.unfade();
@@ -651,6 +691,7 @@ impl Engine {
                 self.reverb.clear();
                 self.echo.clear();
                 self.pedal = false;
+                (self.sost, self.late) = (0, 0);
                 for r in &mut self.rack {
                     r.held = 0;
                     r.count = [0; 128];
@@ -696,6 +737,7 @@ impl Engine {
                     low: n.with.low,
                     high: n.with.high,
                     shift: n.with.shift,
+                    chord: n.with.chord,
                     sent: [[NONE; 3]; 128],
                     count: [0; 128],
                     plug,
@@ -747,7 +789,7 @@ impl Engine {
             // Un instrument qu'on quitte garde son volume : l'accord tenu finit tranquillement.
             if u.on {
                 r.gain.go(u.gain, 0.03);
-                (r.low, r.high, r.shift) = (u.low, u.high, u.shift);
+                (r.low, r.high, r.shift, r.chord) = (u.low, u.high, u.shift, u.chord);
             }
         }
     }
@@ -1147,6 +1189,42 @@ impl Engine {
             let kind = m[0] & 0xF0;
             if kind == 0xB0 && m[1] == 64 {
                 self.pedal = m[2] >= 64;
+                self.pedals = self.pedals & !127 | m[2] as u32;
+            }
+            let hit = 1u128 << (m[1] & 127);
+            match kind {
+                0x90 if m[2] > 0 => {
+                    self.down |= hit;
+                    self.late &= !hit;
+                }
+                0x80 | 0x90 => {
+                    self.down &= !hit;
+                    // Prise par la pédale du milieu : elle sonnera jusqu'à ce que la pédale remonte.
+                    if self.sost & hit != 0 {
+                        self.late |= hit;
+                        continue;
+                    }
+                }
+                0xB0 if m[1] == 66 => {
+                    let on = m[2] >= 64;
+                    if on && self.pedals & 128 == 0 {
+                        self.sost = self.down;
+                    } else if !on {
+                        let mut late = std::mem::take(&mut self.late) & !self.down;
+                        self.sost = 0;
+                        while late != 0 {
+                            let key = late.trailing_zeros() as u8;
+                            late &= late - 1;
+                            for r in self.rack.iter_mut().filter(|r| r.role == Role::Instrument) {
+                                r.lift(m[0] & 15, key, 64);
+                            }
+                        }
+                    }
+                    self.pedals = self.pedals & !128 | (on as u32) << 7;
+                    continue;
+                }
+                0xB0 if m[1] == 67 => self.pedals = self.pedals & !256 | ((m[2] >= 64) as u32) << 8,
+                _ => {}
             }
             let keys = self.keys;
             for r in self.rack.iter_mut().filter(|r| r.role == Role::Instrument) {
@@ -1157,7 +1235,7 @@ impl Engine {
                         if r.on && (r.low..=r.high).contains(&key) {
                             r.lift(m[0] & 15, key, 64);
                             r.held |= bit;
-                            let set = notes_for(key, keys.shift + r.shift, keys.chord);
+                            let set = notes_for(key, keys.shift + r.shift, keys.chord.filter(|_| r.chord));
                             r.sent[key as usize] = set;
                             let vel = if keys.touch == 1.0 { m[2] } else { ((m[2] as f32 / 127.0).powf(keys.touch) * 127.0).round().clamp(1.0, 127.0) as u8 };
                             for n in set.into_iter().filter(|n| *n != NONE) {
@@ -1168,7 +1246,7 @@ impl Engine {
                     }
                     // La fin d'une note arrive toujours, même si le son a changé entre-temps.
                     0x80 | 0x90 => r.lift(m[0] & 15, key, m[2]),
-                    0xB0 if m[1] == 64 && m[2] < 64 => r.plug.midi(m),
+                    0xB0 if matches!(m[1], 64 | 67) && m[2] < 64 => r.plug.midi(m),
                     0xA0 | 0xB0 | 0xD0 | 0xE0 => {
                         if r.on || r.held != 0 {
                             r.plug.midi(m);
@@ -1180,6 +1258,9 @@ impl Engine {
         }
         if seen > 0 {
             self.status.midi.fetch_add(seen, Relaxed);
+            self.status.keys[0].store(self.down as u64, Relaxed);
+            self.status.keys[1].store((self.down >> 64) as u64, Relaxed);
+            self.status.pedals.store(self.pedals, Relaxed);
         }
     }
 
@@ -1220,6 +1301,7 @@ impl Engine {
                 }
             }
         }
+        self.tone.run(&mut inst);
         Self::insert(&mut self.rack, Insert::Instruments, &mut inst, &mut self.tmp);
 
         let mut to_rev = [[0f32; 2]; BLOCK];
@@ -1235,10 +1317,11 @@ impl Engine {
         let mut to_echo = [[0f32; 2]; BLOCK];
         for i in 0..BLOCK {
             let (r, e) = (self.send_rev.next(), self.send_echo.next());
+            let k = self.send_keys.next();
             for c in 0..2 {
                 let dry = self.loops[i][c] + self.once[i][c];
                 self.block[i][c] = dry + self.fonds[i][c] + inst[i][c] + heard[i][c];
-                to_rev[i][c] += (dry + inst[i][c]) * r * r + self.fonds[i][c] * 0.18;
+                to_rev[i][c] += (dry + inst[i][c]) * r * r + inst[i][c] * k * k + self.fonds[i][c] * 0.18;
                 to_echo[i][c] = dry * e * e;
             }
         }
@@ -1540,6 +1623,61 @@ mod tests {
         l.midi.push([0x90, 59, 100]).unwrap();
         run(&mut e, 200);
         assert_eq!(*log.lock().unwrap(), vec![[0xB0, 64, 127], [0x90, 71, 100]]);
+    }
+
+    #[test]
+    fn la_sostenuto_ne_tient_que_les_notes_deja_la() {
+        let (mut e, mut l, log) = plugged(true);
+        for m in [[0x90, 48, 100], [0xB0, 66, 127], [0x90, 60, 100], [0x80, 60, 0], [0x80, 48, 0]] {
+            l.midi.push(m).unwrap();
+            run(&mut e, 200);
+        }
+        let notes = |log: &Arc<Mutex<Vec<[u8; 3]>>>| log.lock().unwrap().iter().filter(|m| m[0] < 0xB0).copied().collect::<Vec<_>>();
+        assert_eq!(notes(&log), vec![[0x90, 48, 100], [0x90, 60, 100], [0x80, 60, 0]]);
+        assert!(l.status.pedals().1);
+        l.midi.push([0xB0, 66, 0]).unwrap();
+        run(&mut e, 200);
+        assert_eq!(notes(&log).last().map(|m| (m[0], m[1])), Some((0x80, 48)));
+        assert!(!l.status.pedals().1 && l.status.keys() == 0);
+    }
+
+    #[test]
+    fn en_split_seule_la_main_gauche_plaque_des_accords() {
+        for (chord, n) in [(true, 3), (false, 1)] {
+            let (mut e, mut l, log) = plugged(true);
+            l.cmds.push(Cmd::Use(Use { chord, ..Use::new(5, true, 1.0) })).ok().unwrap();
+            l.cmds.push(Cmd::Keys(Keys { chord: Some(0), ..Keys::default() })).ok().unwrap();
+            run(&mut e, 200);
+            l.midi.push([0x90, 60, 100]).unwrap();
+            run(&mut e, 200);
+            assert_eq!(log.lock().unwrap().iter().filter(|m| m[0] == 0x90).count(), n);
+        }
+    }
+
+    #[test]
+    fn cutoff_neutre_ne_touche_a_rien_et_bouge_dans_le_bon_sens() {
+        // Énergie d'un aigu à 6 kHz après le réglage.
+        let level = |cut: f32, res: f32| {
+            let mut t = crate::fx::Tone::new();
+            (t.cut_to, t.res_to) = (cut, res);
+            let (mut sum, mut same) = (0.0, true);
+            for b in 0..200usize {
+                let mut x: Vec<[f32; 2]> = (0..240).map(|i| [((b * 240 + i) as f32 * 6000.0 * std::f32::consts::TAU / 48000.0).sin() * 0.3; 2]).collect();
+                let y = x.clone();
+                t.run(&mut x);
+                same &= x == y;
+                if b > 100 {
+                    sum += x.iter().map(|s| s[0] * s[0]).sum::<f32>();
+                }
+            }
+            assert!(sum.is_finite());
+            (sum, same)
+        };
+        let (flat, same) = level(0.0, 0.0);
+        assert!(same);
+        assert!(level(-0.8, 0.0).0 < flat * 0.1, "plus sombre");
+        assert!(level(0.8, 0.0).0 > flat * 1.5, "plus brillant");
+        assert!(level(-1.0, 1.0).0.is_finite());
     }
 
     #[test]

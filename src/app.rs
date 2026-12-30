@@ -37,6 +37,8 @@ pub struct App {
     /// Dans Réglages : la page des boutons MIDI est ouverte.
     pub buttons: bool,
     pub piano: instruments::Piano,
+    /// La touche que tient la souris sur le clavier dessiné.
+    pub finger: Option<u8>,
     azerty: bool,
     theme: Option<(bool, u32)>,
     typing: bool,
@@ -56,6 +58,7 @@ impl App {
             meter: Meter::default(),
             buttons: false,
             piano: Default::default(),
+            finger: None,
             azerty: azerty(),
             theme: None,
             typing: false,
@@ -173,8 +176,11 @@ impl App {
                 if let Some(ms) = o.latency_ms() {
                     t += &format!(" · {ms:.0} ms");
                 }
-                if let Some(p) = core.midi.ports.iter().find(|p| core.midi.on(p)) {
-                    t += &format!(" · {p}");
+                // Sur l'écran Jouer, le clavier a déjà sa place.
+                if self.tab != Tab::Play
+                    && let Some((p, _)) = core.board()
+                {
+                    t += &format!(" · {}", core.board_name(&p));
                 }
                 (t, false)
             }
@@ -211,6 +217,8 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) {
+        #[cfg(debug_assertions)]
+        crate::shots::mouse(raw);
         // Pendant qu'on écrit un nom ou qu'une fenêtre est ouverte, le clavier ne joue pas.
         if self.typing || self.picker.is_some() || Popup::is_any_open(ctx) {
             self.piano.quiet(&self.core.midi);
@@ -248,10 +256,19 @@ impl eframe::App for App {
             self.piano.quiet(&self.core.midi);
             self.core.trying = None;
         }
+        // Le clavier dessiné n'est plus là pour relâcher sa touche.
+        if (self.tab != Tab::Play || self.core.project.settings.loops_open)
+            && let Some(k) = self.finger.take()
+        {
+            self.core.midi.send([0x80, k, 0]);
+        }
         if !self.core.armed() {
             self.meter = self.core.live.meter;
         }
-        let ms = if self.core.playing() || self.core.fading() || self.core.previewing.is_some() { 25 } else { 80 };
+        // Les touches s'allument sous les doigts : l'écran suit de près dès qu'on joue.
+        let c = &self.core;
+        let busy = c.playing() || c.fading() || c.previewing.is_some() || c.status.keys() != 0;
+        let ms = if busy { 25 } else if self.tab == Tab::Play { 45 } else { 80 };
         ctx.request_repaint_after(Duration::from_millis(ms));
         #[cfg(debug_assertions)]
         if let Some(mut s) = self.shots.take() {

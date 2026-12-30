@@ -1,4 +1,5 @@
 pub mod instruments;
+pub mod jeu;
 pub mod picker;
 pub mod play;
 pub mod record;

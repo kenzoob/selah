@@ -4,6 +4,7 @@
 //! programme extérieur envoie de vraies frappes. Il dépose shot.txt pour une capture, fin.txt pour finir.
 
 use crate::app::{App, Tab};
+use crate::model::{Act, Bind, Mode};
 use eframe::egui::*;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -15,8 +16,17 @@ enum Do {
     Press(Key),
     Tab(Tab),
     Run(fn(&mut App)),
+    /// La souris va là ; le bouton s'enfonce, se relâche, ou ne bouge pas.
+    Mouse(f32, f32, Option<bool>),
     Shot(&'static str),
     Size(f32, f32),
+}
+
+static MOUSE: Mutex<Vec<Event>> = Mutex::new(vec![]);
+
+/// Glisse les gestes du scénario parmi ceux de la vraie souris.
+pub fn mouse(raw: &mut RawInput) {
+    raw.events.append(&mut MOUSE.lock().unwrap());
 }
 
 pub struct Shots {
@@ -33,7 +43,91 @@ impl Shots {
         let dir = PathBuf::from(std::env::var_os("SELAH_SHOTS")?);
         use Do::*;
         let pilot = std::env::var_os("SELAH_PILOTE").is_some();
-        let todo = if pilot { vec![
+        // L'écran Jouer seul, avec un clavier imaginaire et des touches tenues.
+        fn keys(a: &mut App, k: &[u8]) {
+            for n in 0..128 {
+                a.core.midi.send([0x80, n, 0]);
+            }
+            k.iter().for_each(|n| a.core.midi.send([0x90, *n, 90]));
+        }
+        fn plug(a: &mut App, port: &str) {
+            a.core.boards.insert(port.into(), crate::clavier::Board::from_port(port));
+            a.core.midi.fake = Some(port.into());
+        }
+        let todo = if std::env::var_os("SELAH_ECRAN").is_some() { vec![
+            Size(1280.0, 780.0),
+            Wait(700),
+            Ready,
+            Run(|a| a.core.project.settings.master_db = -40.0),
+            Shot("a-seul"),
+            Run(|a| { plug(a, "PSR-E473"); keys(a, &[60, 64, 67, 71]); a.core.midi.send([0xB0, 64, 90]); }),
+            Wait(350),
+            Shot("b-un-son"),
+            Run(|a| { a.core.set_mode(Mode::Dual); a.core.part = 1; a.core.set_voice(3); a.core.tone = (-0.4, 0.3); keys(a, &[57, 60, 64]); }),
+            Wait(350),
+            Shot("c-dual"),
+            Run(|a| { a.core.live.key = 1; keys(a, &[58, 62, 65, 68]); }),
+            Wait(300),
+            Shot("c2-alterations"),
+            Run(|a| a.core.live.key = 0),
+            Run(|a| { plug(a, "DGX-670"); a.core.set_mode(Mode::Split); a.core.transpose(2); a.core.live.chords = true; keys(a, &[43, 67, 71, 74]); }),
+            Wait(350),
+            Shot("d-split"),
+            Size(1120.0, 640.0),
+            Run(|a| { a.core.knob = Some((Bind { port: "x".into(), kind: 0xB0, chan: 0, num: 21, bank: 0, act: Act::Cutoff }, 60, Instant::now())); }),
+            Wait(500),
+            Shot("e-petit"),
+            Run(|a| { a.core.set_mode(Mode::Simple); a.core.project.settings.loops_open = true; a.core.recall(2); }),
+            Wait(3600),
+            Shot("f-loops-petit"),
+            Size(1280.0, 780.0),
+            Run(|a| a.core.silence()),
+            Wait(500),
+            Shot("g-loops"),
+            Run(|a| { a.core.project.settings.loops_open = false; a.core.project.settings.light = true; a.core.set_mode(Mode::Split); keys(a, &[48, 64, 67]); }),
+            Wait(500),
+            Shot("h-clair"),
+            Size(1600.0, 900.0),
+            Run(|a| a.core.project.settings.light = false),
+            Wait(500),
+            Shot("i-grand"),
+            // Les gestes, un par un, avec ce qu'ils ont changé.
+            Size(1280.0, 780.0),
+            Run(|a| { keys(a, &[]); a.core.midi.send([0xB0, 64, 0]); a.core.hands_mut().at = 55; a.core.set_mode(Mode::Split); a.core.part = 0; }),
+            Wait(500),
+            Mouse(494.0, 464.0, Some(true)),
+            Mouse(530.0, 464.0, None),
+            Mouse(578.0, 464.0, None),
+            Mouse(578.0, 464.0, Some(false)),
+            Run(|a| eprintln!("split 55 -> {}", a.core.hands().at)),
+            Mouse(630.0, 670.0, Some(true)),
+            Wait(200),
+            Run(|a| eprintln!("souris sur une touche: {:?} allumees={:b}", a.finger, a.core.status.keys().count_ones())),
+            Shot("j-souris"),
+            Mouse(630.0, 670.0, Some(false)),
+            Wait(200),
+            Run(|a| eprintln!("relachee: {:?} allumees={}", a.finger, a.core.status.keys().count_ones())),
+            Mouse(500.0, 330.0, Some(true)),
+            Mouse(500.0, 330.0, Some(false)),
+            Mouse(724.0, 180.0, Some(true)),
+            Mouse(724.0, 180.0, Some(false)),
+            Run(|a| eprintln!("part={} son={} second={:?}", a.core.part, a.core.voice, a.core.second().map(|p| p.name.clone()))),
+            Shot("k-gauche-cordes"),
+            Mouse(596.0, 357.0, Some(true)),
+            Mouse(596.0, 357.0, Some(false)),
+            Wait(200),
+            Shot("l-menu-son"),
+            Press(Key::Escape),
+            Mouse(1240.0, 560.0, Some(true)),
+            Mouse(1240.0, 560.0, Some(false)),
+            Wait(200),
+            Mouse(1100.0, 75.0, Some(true)),
+            Mouse(1100.0, 75.0, Some(false)),
+            Wait(300),
+            Shot("m-fiche-clavier"),
+            Press(Key::Escape),
+            Wait(200),
+        ] } else if pilot { vec![
             Size(1280.0, 720.0),
             Wait(700),
             Ready,
@@ -206,6 +300,17 @@ impl Shots {
                     app.key(ctx, k, Some(k), false, Modifiers::NONE);
                 }
                 Some(Do::Tab(t)) => app.tab = t,
+                Some(Do::Mouse(x, y, press)) => {
+                    let pos = pos2(x, y);
+                    let mut q = MOUSE.lock().unwrap();
+                    q.push(Event::PointerMoved(pos));
+                    if let Some(pressed) = press {
+                        q.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                    }
+                    drop(q);
+                    self.until = Instant::now() + Duration::from_millis(120);
+                    return true;
+                }
                 Some(Do::Run(f)) => f(app),
                 Some(Do::Size(w, h)) => ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(w, h))),
                 Some(Do::Shot(n)) => {

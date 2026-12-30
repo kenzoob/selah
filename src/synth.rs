@@ -198,6 +198,7 @@ pub struct Synth {
     voices: Box<[Voice]>,
     count: u64,
     pedal: bool,
+    soft: bool,
     bend: f32,
     wheel: f32,
     volume: f32,
@@ -249,6 +250,7 @@ impl Synth {
             voices: (0..VOICES).map(|_| Voice::new()).collect(),
             count: 0,
             pedal: false,
+            soft: false,
             bend: 1.0,
             wheel: 0.0,
             volume: 1.0,
@@ -615,7 +617,7 @@ impl Synth {
 impl Plug for Synth {
     fn midi(&mut self, m: [u8; 3]) {
         match m[0] & 0xF0 {
-            0x90 if m[2] > 0 => self.start(m[1] & 127, m[2]),
+            0x90 if m[2] > 0 => self.start(m[1] & 127, crate::engine::hush(m[2], self.soft)),
             0x80 | 0x90 => self.stop(m[1] & 127),
             0xB0 => match m[1] {
                 1 => self.wheel = m[2] as f32 / 127.0,
@@ -627,6 +629,7 @@ impl Plug for Synth {
                         self.voices.iter_mut().filter(|v| v.live && !v.down).for_each(|v| v.released = true);
                     }
                 }
+                67 => self.soft = m[2] >= 64,
                 120 => {
                     self.voices.iter_mut().for_each(|v| v.live = false);
                     *self.line = [[0.0; 2]; 2048];

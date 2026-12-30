@@ -58,6 +58,7 @@ pub fn tones(f: &SoundFont) -> Vec<Tone> {
 pub struct Font {
     synth: Synthesizer,
     chan: i32,
+    soft: bool,
     /// Blocs silencieux d'affilée ; au-delà d'un moment, on ne calcule plus rien.
     quiet: u32,
     gain: f32,
@@ -94,7 +95,7 @@ pub fn plug(path: &Path, id: Option<&str>) -> Result<Font, String> {
         }
     }
     let color = Color::new(known.map_or(Effect::Aucun, |l| l.effect));
-    Ok(Font { synth, chan, quiet: u32::MAX, gain: known.map_or(1.0, |l| db(l.gain_db)), color })
+    Ok(Font { synth, chan, soft: false, quiet: u32::MAX, gain: known.map_or(1.0, |l| db(l.gain_db)), color })
 }
 
 impl Plug for Font {
@@ -108,7 +109,11 @@ impl Plug for Font {
             self.synth.note_off_all(true);
             return;
         }
-        self.synth.process_midi_message(self.chan, cmd, m[1] as i32, m[2] as i32);
+        if cmd == 0xB0 && m[1] == 67 {
+            self.soft = m[2] >= 64;
+        }
+        let v = if cmd == 0x90 && m[2] > 0 { crate::engine::hush(m[2], self.soft) } else { m[2] };
+        self.synth.process_midi_message(self.chan, cmd, m[1] as i32, v as i32);
         if cmd == 0x90 && m[2] > 0 {
             self.quiet = 0;
         }

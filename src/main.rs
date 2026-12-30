@@ -4,6 +4,7 @@ mod analysis;
 mod app;
 mod audio_file;
 mod audio_out;
+mod clavier;
 mod core;
 mod demo;
 mod engine;

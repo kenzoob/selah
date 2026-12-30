@@ -1,9 +1,11 @@
 //! Claviers MIDI : tous branchés d'office, repris tout seuls après un débranchement.
 //! Leurs boutons s'apprennent : on choisit une action, on appuie, c'est retenu.
 
+use crate::clavier;
 use crate::model::{Act, Bind};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,6 +17,21 @@ pub enum Event {
     Learned(Bind),
     /// Changement de son qu'aucun bouton appris n'explique : banque, numéro.
     Program(u16, u8),
+    /// Un clavier dit qui il est.
+    Identity(String, Vec<u8>),
+    /// Une touche plus basse ou plus haute que toutes celles déjà jouées sur ce clavier.
+    Reach(String, u8),
+    /// Une molette qui ne règle rien de connu, et sa valeur.
+    Knob(Bind, u8),
+}
+
+/// Ce qu'il faut savoir d'un clavier pour bien l'écouter.
+#[derive(Default)]
+struct Traits {
+    /// Seules les mains comptent : l'accompagnement (canaux 9 à 16) se tait, le reste est réuni.
+    solo: AtomicBool,
+    /// La pédale marche à l'envers.
+    flip: AtomicBool,
 }
 
 #[derive(Default)]
@@ -23,6 +40,8 @@ struct Shared {
     learn: Option<Act>,
     /// Dernier changement de son envoyé : certains claviers le renvoient aussitôt.
     sent: Option<Instant>,
+    /// Dernier clavier joué.
+    last: Option<String>,
 }
 
 /// Au-delà, un bouton qui retombe à zéro est un interrupteur qu'on a rappuyé.
@@ -43,25 +62,106 @@ struct Ear {
     taken: Box<[bool; 16 * 128]>,
     buttons: HashMap<(u8, u8), Button>,
     bank: [u16; 16],
+    traits: Arc<Traits>,
+    /// Canaux qui tiennent chaque touche, et celui qui l'a jouée.
+    down: Box<[(u16, u8); 128]>,
+    seen: (u8, u8),
+    /// Dernier changement de son : le clavier envoie ses réglages d'usine dans la foulée.
+    voiced: Option<Instant>,
+}
+
+/// Les réglages que tout clavier appelle par le même numéro.
+fn usual(cc: u8, v: u8) -> Option<Event> {
+    // 64 est le milieu : le son tel qu'il est.
+    let from_middle = |v: u8| ((v as f32 - 64.0) / 63.0).clamp(-1.0, 1.0);
+    Some(match cc {
+        74 => Event::Act(Act::Cutoff, from_middle(v) * 0.5 + 0.5),
+        71 => Event::Act(Act::Resonance, from_middle(v).max(0.0)),
+        91 => Event::Act(Act::KeysReverb, v as f32 / 127.0),
+        _ => return None,
+    })
+}
+/// Numéros que les instruments comprennent d'eux-mêmes ; les autres sont des boutons libres.
+fn played(cc: u8) -> bool {
+    matches!(cc, 0..=2 | 4..=8 | 10 | 11 | 32..=69 | 72 | 73 | 75..=79 | 84 | 91..=93 | 96..=101 | 120..)
 }
 
 impl Ear {
-    fn new(port: String, shared: Arc<Mutex<Shared>>) -> Self {
-        Self { port, shared, taken: Box::new([false; 2048]), buttons: HashMap::new(), bank: [0; 16] }
+    fn new(port: String, shared: Arc<Mutex<Shared>>, traits: Arc<Traits>) -> Self {
+        Self {
+            port,
+            shared,
+            taken: Box::new([false; 2048]),
+            buttons: HashMap::new(),
+            bank: [0; 16],
+            traits,
+            down: Box::new([(0, 0); 128]),
+            seen: (127, 0),
+            voiced: None,
+        }
+    }
+
+    /// Dernier tri avant les instruments : une touche ne sonne qu'une fois, même si le clavier
+    /// l'envoie sur deux canaux parce qu'il superpose lui-même deux sons.
+    fn play(&mut self, m: [u8; 3]) -> Option<[u8; 3]> {
+        let (kind, mut chan) = (m[0] & 0xF0, m[0] & 15);
+        if self.traits.solo.load(Relaxed) {
+            if chan > 7 {
+                return None;
+            }
+            chan = 0;
+        }
+        let mut m = [kind | chan, m[1], m[2]];
+        if kind == 0xB0 && m[1] == 64 && self.traits.flip.load(Relaxed) {
+            m[2] = 127 - m[2];
+        }
+        Some(m)
+    }
+    fn press(&mut self, m: [u8; 3]) -> Option<[u8; 3]> {
+        let raw = m[0] & 15;
+        let m = self.play(m)?;
+        // Les pads de batterie (canal 10) ne doublent aucune touche.
+        if raw == 9 {
+            return Some(m);
+        }
+        let d = &mut self.down[m[1] as usize];
+        // La même touche rejouée sur son canal (relâchement perdu) sonne ; un doublon, non.
+        let twin = d.0 & !(1 << raw) != 0;
+        d.0 |= 1 << raw;
+        if twin {
+            return None;
+        }
+        d.1 = m[0] & 15;
+        Some(m)
+    }
+    fn release(&mut self, m: [u8; 3]) -> Option<[u8; 3]> {
+        let raw = m[0] & 15;
+        let m = self.play(m)?;
+        if raw == 9 {
+            return Some(m);
+        }
+        let d = &mut self.down[m[1] as usize];
+        d.0 &= !(1 << raw);
+        (d.0 == 0).then_some([m[0] & 0xF0 | d.1, m[1], m[2]])
     }
 
     /// Rend l'ordre reconnu, et le message à passer aux instruments.
     fn hear(&mut self, now: Instant, msg: &[u8]) -> (Option<Event>, Option<[u8; 3]>) {
         let Some(&s) = msg.first() else { return (None, None) };
+        if s == 0xF0 {
+            let reply = msg.len() > 5 && msg[1] == 0x7E && msg[3..5] == [6, 2];
+            return (reply.then(|| Event::Identity(self.port.clone(), msg.to_vec())), None);
+        }
         let m = [s, msg.get(1).copied().unwrap_or(0) & 127, msg.get(2).copied().unwrap_or(0) & 127];
         let (kind, chan) = (s & 0xF0, s & 0x0F);
-        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = self.shared.clone();
+        let mut sh = shared.lock().unwrap_or_else(|e| e.into_inner());
         let mut bind = Bind { port: self.port.clone(), kind, chan, num: m[1], bank: 0, act: Act::Play };
         let note = chan as usize * 128 + m[1] as usize;
         match kind {
             0x80 | 0x90 if kind == 0x80 || m[2] == 0 => {
                 let taken = std::mem::take(&mut self.taken[note]);
-                return (None, (!taken).then_some(m));
+                return (None, if taken { None } else { self.release(m) });
             }
             0x90 => {}
             0xB0 => {
@@ -71,14 +171,20 @@ impl Ear {
                     _ => {}
                 }
                 // Banques et messages de service ne sont jamais des boutons.
+                if matches!(m[1], 0 | 32) {
+                    self.voiced = Some(now);
+                }
                 if matches!(m[1], 0 | 32 | 120..) {
-                    return (None, Some(m));
+                    return (None, self.play(m));
                 }
             }
-            0xC0 => bind.bank = self.bank[chan as usize],
+            0xC0 => {
+                self.voiced = Some(now);
+                bind.bank = self.bank[chan as usize];
+            }
             0xF0 if matches!(s, 0xFA..=0xFC) => (bind.kind, bind.chan, bind.num) = (0xFA, 0, 0),
             0xF0 => return (None, None),
-            _ => return (None, Some(m)),
+            _ => return (None, self.play(m)),
         }
         if let Some(act) = sh.learn {
             let wheel = kind == 0xB0;
@@ -97,10 +203,29 @@ impl Ear {
         }
         let Some(act) = sh.binds.iter().find(|b| b.same_button(&bind)).map(|b| b.act) else {
             return match kind {
+                // Un style qui démarre change les sons de l'accompagnement, pas celui des mains.
+                0xB0 | 0xC0 if chan > 7 && self.traits.solo.load(Relaxed) => (None, None),
                 0xC0 if sh.sent.is_some_and(|t| now - t < Duration::from_millis(400)) => (None, None),
                 0xC0 => (Some(Event::Program(bind.bank, m[1])), None),
                 0xF0 => (None, None),
-                _ => (None, Some(m)),
+                0xB0 => {
+                    if let Some(e) = usual(m[1], m[2]) {
+                        let dump = self.voiced.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(300));
+                        return ((!dump && self.play(m).is_some()).then_some(e), None);
+                    }
+                    ((!played(m[1])).then_some(Event::Knob(bind, m[2])), self.play(m))
+                }
+                _ => {
+                    if sh.last.as_deref() != Some(&self.port) {
+                        sh.last = Some(self.port.clone());
+                    }
+                    let play = self.press(m);
+                    let out = play.is_some() && (m[1] < self.seen.0 || m[1] > self.seen.1);
+                    if out {
+                        self.seen = (self.seen.0.min(m[1]), self.seen.1.max(m[1]));
+                    }
+                    (out.then(|| Event::Reach(self.port.clone(), m[1])), play)
+                }
             };
         };
         if act.analog() {
@@ -140,6 +265,12 @@ pub struct Midi {
     shared: Arc<Mutex<Shared>>,
     events: Sender<Event>,
     wake: eframe::egui::Context,
+    traits: HashMap<String, Arc<Traits>>,
+    /// Un clavier imaginaire, pour les captures d'écran.
+    #[cfg(debug_assertions)]
+    pub fake: Option<String>,
+    /// Entrées branchées à qui on n'a pas encore demandé leur nom.
+    ask: Vec<String>,
 }
 
 /// Deux claviers identiques portent le même nom.
@@ -164,6 +295,10 @@ impl Midi {
             shared: Default::default(),
             events,
             wake,
+            traits: HashMap::new(),
+            #[cfg(debug_assertions)]
+            fake: None,
+            ask: vec![],
         }
     }
 
@@ -172,7 +307,27 @@ impl Midi {
     }
 
     pub fn on(&self, port: &str) -> bool {
+        #[cfg(debug_assertions)]
+        if self.fake.as_deref() == Some(port) {
+            return true;
+        }
         self.conns.contains_key(port)
+    }
+
+    /// Le dernier clavier joué, sinon le premier branché.
+    pub fn main_port(&self) -> Option<String> {
+        #[cfg(debug_assertions)]
+        if self.fake.is_some() {
+            return self.fake.clone();
+        }
+        let last = self.shared().last.clone().filter(|p| self.on(p));
+        last.or_else(|| self.ports.iter().find(|p| self.on(p) && !clavier::virtual_port(p)).cloned())
+    }
+    pub fn set_traits(&self, port: &str, solo: bool, flip: bool) {
+        if let Some(t) = self.traits.get(port) {
+            t.solo.store(solo, Relaxed);
+            t.flip.store(flip, Relaxed);
+        }
     }
 
     pub fn set_binds(&self, b: &[Bind]) {
@@ -231,7 +386,10 @@ impl Midi {
             }
             let Ok(input) = MidiInput::new("Selah") else { continue };
             let (out, events, wake) = (self.out.clone(), self.events.clone(), self.wake.clone());
-            let mut ear = Ear::new(n.clone(), self.shared.clone());
+            let mut ear = {
+                let t = self.traits.entry(n.clone()).or_default();
+                Ear::new(n.clone(), self.shared.clone(), t.clone())
+            };
             let conn = input.connect(
                 p,
                 "Selah",
@@ -245,16 +403,48 @@ impl Midi {
                         && let Ok(mut o) = out.lock()
                     {
                         let _ = o.push(m);
+                        drop(o);
+                        // Les touches et les pédales s'allument à l'écran.
+                        if matches!(m[0] & 0xF0, 0x80 | 0x90) || m[1] == 64 {
+                            wake.request_repaint();
+                        }
                     }
                 },
                 (),
             );
             if let Ok(c) = conn {
+                self.ask.push(n.clone());
                 self.conns.insert(n, c);
             }
         }
         self.conns.retain(|n, _| names.contains(n) && !refused.contains(n));
         self.ports = names;
+        self.introduce();
+    }
+
+    /// Demande leur nom aux claviers qui viennent d'arriver, par leur prise d'écoute.
+    fn introduce(&mut self) {
+        for port in std::mem::take(&mut self.ask) {
+            let key = clavier::pair(&port);
+            if clavier::virtual_port(&port) {
+                continue;
+            }
+            match &mut self.to {
+                Some((n, c)) if clavier::pair(n) == key => {
+                    let _ = c.send(&clavier::WHO);
+                }
+                _ => {
+                    let Some(out) = self.outs.iter().find(|o| clavier::pair(o) == key).cloned() else { continue };
+                    // Ouvrir une prise peut prendre du temps : jamais pendant qu'on dessine.
+                    std::thread::spawn(move || {
+                        if let Some(mut c) = connect(&out) {
+                            let _ = c.send(&clavier::WHO);
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -278,7 +468,7 @@ mod tests {
 
     fn ear() -> (Ear, Arc<Mutex<Shared>>) {
         let s: Arc<Mutex<Shared>> = Default::default();
-        (Ear::new("Clavier".into(), s.clone()), s)
+        (Ear::new("Clavier".into(), s.clone(), Default::default()), s)
     }
     fn teach(e: &mut Ear, s: &Arc<Mutex<Shared>>, act: Act, now: Instant, msg: &[u8]) -> bool {
         s.lock().unwrap().learn = Some(act);
@@ -293,7 +483,7 @@ mod tests {
     fn un_bouton_appris_commande_et_ne_joue_plus() {
         let (mut e, s) = ear();
         let t = Instant::now();
-        assert_eq!(e.hear(t, &[0x90, 60, 90]), (None, Some([0x90, 60, 90])));
+        assert_eq!(e.hear(t, &[0x90, 60, 90]), (Some(Event::Reach("Clavier".into(), 60)), Some([0x90, 60, 90])));
         assert_eq!(e.hear(t, &[0x80, 60, 0]), (None, Some([0x80, 60, 0])));
         // Un pad qui envoie une note.
         assert!(teach(&mut e, &s, Act::Voice(2), t, &[0x99, 36, 100]));
@@ -302,6 +492,62 @@ mod tests {
         assert_eq!(e.hear(t, &[0x99, 36, 0]), (None, None));
         // La même note sur un autre canal continue de jouer.
         assert_eq!(e.hear(t, &[0x90, 36, 80]).1, Some([0x90, 36, 80]));
+    }
+
+    #[test]
+    fn tout_clavier_regle_le_son_sans_rien_apprendre() {
+        let (mut e, s) = ear();
+        let t = Instant::now();
+        let act = |r: (Option<Event>, Option<[u8; 3]>)| match r {
+            (Some(Event::Act(a, v)), None) => (a, v),
+            r => panic!("{r:?}"),
+        };
+        assert_eq!(act(e.hear(t, &[0xB0, 74, 64])), (Act::Cutoff, 0.5));
+        assert_eq!(act(e.hear(t, &[0xB0, 74, 0])), (Act::Cutoff, 0.0));
+        assert_eq!(act(e.hear(t, &[0xB3, 71, 127])), (Act::Resonance, 1.0));
+        assert_eq!(act(e.hear(t, &[0xB0, 71, 20])), (Act::Resonance, 0.0));
+        assert_eq!(act(e.hear(t, &[0xB0, 91, 127])), (Act::KeysReverb, 1.0));
+        // Molette, expression et pédales restent aux instruments ; un numéro libre se signale.
+        for cc in [1u8, 7, 11, 64, 66, 67, 72, 73, 93] {
+            assert_eq!(e.hear(t, &[0xB0, cc, 30]), (None, Some([0xB0, cc, 30])));
+        }
+        let (Some(Event::Knob(b, 30)), Some(_)) = e.hear(t, &[0xB0, 22, 30]) else { panic!() };
+        assert_eq!((b.kind, b.num), (0xB0, 22));
+        // Ce que le clavier envoie de lui-même en changeant de son ne dérègle rien.
+        e.hear(t, &[0xC0, 5]);
+        assert_eq!(e.hear(t, &[0xB0, 74, 90]), (None, None));
+        assert_eq!(act(e.hear(t + Duration::from_secs(1), &[0xB0, 74, 127])), (Act::Cutoff, 1.0));
+        // Un bouton appris passe avant l'usage.
+        assert!(teach(&mut e, &s, Act::VolKeys, t, &[0xB0, 74, 50]));
+        assert_eq!(act(e.hear(t, &[0xB0, 74, 127])), (Act::VolKeys, 1.0));
+        // Sa réponse à « qui es-tu ? » arrive ; les autres messages longs, non.
+        let who = [0xF0, 0x7E, 0x7F, 6, 2, 0x43, 0, 0x44, 1, 1, 0, 0, 0, 0, 0xF7];
+        assert_eq!(e.hear(t, &who), (Some(Event::Identity("Clavier".into(), who.to_vec())), None));
+        assert_eq!(e.hear(t, &[0xF0, 0x43, 0x10, 0xF7]), (None, None));
+    }
+
+    #[test]
+    fn une_touche_ne_sonne_qu_une_fois_et_l_accompagnement_se_tait() {
+        let (mut e, s) = ear();
+        let t = Instant::now();
+        // Le clavier superpose deux sons : même touche sur deux canaux.
+        assert_eq!(e.hear(t, &[0x90, 60, 90]).1, Some([0x90, 60, 90]));
+        assert_eq!(e.hear(t, &[0x91, 60, 90]).1, None);
+        assert_eq!(e.hear(t, &[0x80, 60, 0]).1, None);
+        assert_eq!(e.hear(t, &[0x81, 60, 0]).1, Some([0x80, 60, 0]));
+        assert_eq!(e.hear(t, &[0x91, 60, 90]).1, Some([0x91, 60, 90]));
+        assert_eq!(e.hear(t, &[0x81, 60, 0]).1, Some([0x81, 60, 0]));
+        e.traits.solo.store(true, Relaxed);
+        assert_eq!(e.hear(t, &[0x99, 36, 90]), (None, None));
+        assert_eq!(e.hear(t, &[0xCA, 5]), (None, None));
+        assert_eq!(e.hear(t, &[0xBA, 74, 5]), (None, None));
+        assert_eq!(e.hear(t, &[0x92, 40, 90]).1, Some([0x90, 40, 90]));
+        assert_eq!(e.hear(t, &[0x82, 40, 0]).1, Some([0x80, 40, 0]));
+        // Un bouton appris sur ces canaux marche quand même.
+        assert!(teach(&mut e, &s, Act::Play, t, &[0x99, 37, 90]));
+        assert_eq!(e.hear(t, &[0x99, 37, 90]).0, Some(Event::Act(Act::Play, 1.0)));
+        e.traits.flip.store(true, Relaxed);
+        assert_eq!(e.hear(t, &[0xB0, 64, 0]).1, Some([0xB0, 64, 127]));
     }
 
     #[test]

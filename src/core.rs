@@ -3,6 +3,7 @@
 //! L'écran modifie directement `live` et `project` ; `tick` compare avec ce que le moteur a déjà
 //! reçu et n'envoie que la différence. Aucun bouton n'a donc à savoir parler au moteur.
 
+use crate::clavier::{self, Board};
 use crate::analysis::Tap;
 use crate::audio_file::Clip;
 use crate::audio_out::{self, Output, Recording, Source};
@@ -63,6 +64,15 @@ pub struct Core {
     pub voice: usize,
     /// Un son qu'on essaie depuis l'écran Sons, à la place de celui choisi.
     pub trying: Option<u32>,
+    /// La partie que les chiffres changent en dual ou en split : 0 le son principal, 1 l'autre.
+    pub part: usize,
+    /// Cutoff (−1 à 1) et résonance (0 à 1) du clavier. Neutres à chaque ouverture.
+    pub tone: (f32, f32),
+    sent_tone: Option<(f32, f32, f32)>,
+    /// Les claviers branchés, par prise.
+    pub boards: HashMap<String, Board>,
+    /// Dernière molette tournée qui ne règle rien.
+    pub knob: Option<(Bind, u8, Instant)>,
     sent_uses: HashMap<u32, Use>,
     sent_keys: Option<Keys>,
     sent_program: Option<u32>,
@@ -166,6 +176,11 @@ impl Core {
             at: None,
             edit: false,
             voice: 0,
+            part: 0,
+            tone: (0.0, 0.0),
+            sent_tone: None,
+            boards: HashMap::new(),
+            knob: None,
             trying: None,
             sent_uses: HashMap::new(),
             sent_keys: None,
@@ -304,6 +319,7 @@ impl Core {
             self.voice = p.voices.iter().position(|v| v.is_some()).unwrap_or(0);
         }
         self.trying = None;
+        self.part = 0;
         self.live = p;
         self.launch();
     }
@@ -371,10 +387,64 @@ impl Core {
         let id = self.trying.or_else(|| self.voices().get(self.voice).copied().flatten())?;
         self.project.patch(id)
     }
+    /// Dual et split du moment : ceux de la louange si elle a ses propres sons.
+    pub fn hands(&self) -> Hands {
+        self.hands_of(&self.live)
+    }
+    fn hands_of(&self, p: &Preset) -> Hands {
+        if p.voices.iter().any(|v| v.is_some()) { p.hands.unwrap_or_default() } else { self.project.hands }
+    }
+    pub fn hands_mut(&mut self) -> &mut Hands {
+        if self.own_voices() { self.live.hands.get_or_insert_default() } else { &mut self.project.hands }
+    }
+    /// Un son, deux ensemble, ou un par main. Sans deuxième son choisi, prend le voisin du premier :
+    /// le bouton fait quelque chose tout de suite.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if mode != Mode::Simple && self.hands().second.and_then(|id| self.project.patch(id)).is_none() {
+            let main = self.patch().map(|p| p.id);
+            let v = self.voices();
+            let next = (1..=v.len()).filter_map(|d| v[(self.voice + d) % v.len()]).find(|id| Some(*id) != main && self.project.patch(*id).is_some());
+            if next.is_none() {
+                return self.say("Il faut au moins deux sons sur 1 à 8");
+            }
+            self.hands_mut().second = next;
+        }
+        self.hands_mut().mode = mode;
+        self.part = 0;
+        self.wire();
+    }
+    fn toggle_mode(&mut self, mode: Mode) {
+        let now = self.hands().mode;
+        self.set_mode(if now == mode { Mode::Simple } else { mode });
+    }
+    pub fn set_second(&mut self, patch: u32) {
+        self.hands_mut().second = Some(patch);
+        self.wire();
+    }
+    /// Le deuxième son, quand il joue.
+    pub fn second(&self) -> Option<&Patch> {
+        self.second_of(&self.live)
+    }
+    fn second_of(&self, p: &Preset) -> Option<&Patch> {
+        let h = self.hands_of(p);
+        h.second.filter(|_| h.mode != Mode::Simple).and_then(|id| self.project.patch(id))
+    }
+    /// Les deux parties se servent du même instrument : il ne peut pas jouer deux sons à la fois.
+    pub fn clash(&self) -> bool {
+        let slots = |p: &Patch| p.layers.iter().map(|l| l.slot).collect::<HashSet<_>>();
+        match (self.patch(), self.second()) {
+            (Some(a), Some(b)) => !slots(a).is_disjoint(&slots(b)),
+            _ => false,
+        }
+    }
+
     /// Le geste central : taper 1 à 8.
     pub fn set_voice(&mut self, i: usize) {
-        if self.voices().get(i).copied().flatten().is_none() {
+        let Some(id) = self.voices().get(i).copied().flatten() else {
             return self.say(format!("Aucun son sur le {}", digit(i)));
+        };
+        if self.part == 1 && self.hands().mode != Mode::Simple {
+            return self.set_second(id);
         }
         self.voice = i;
         self.trying = None;
@@ -402,6 +472,7 @@ impl Core {
     }
     /// Donne à la louange ses propres sons, en partant des sons communs, ou l'inverse.
     pub fn set_own_voices(&mut self, own: bool) {
+        self.live.hands = own.then_some(self.project.hands);
         self.live.voices = if own { self.project.voices.clone() } else { vec![None; PATCHES] };
     }
     pub fn new_patch(&mut self, name: String, layers: Vec<Layer>) -> u32 {
@@ -421,6 +492,12 @@ impl Core {
         clean(&mut self.live.voices);
         clean(&mut self.project.voices);
         self.project.banks.iter_mut().flat_map(|b| b.presets.iter_mut().flatten()).for_each(|p| clean(&mut p.voices));
+        let all = self.project.banks.iter_mut().flat_map(|b| b.presets.iter_mut().flatten()).chain([&mut self.live]);
+        for h in all.filter_map(|p| p.hands.as_mut()).chain([&mut self.project.hands]) {
+            if h.second.is_some_and(|id| !known.contains(&id)) {
+                (h.second, h.mode) = (None, Mode::Simple);
+            }
+        }
         self.trying = self.trying.filter(|id| known.contains(id));
     }
 
@@ -428,7 +505,28 @@ impl Core {
     fn wiring(&self, p: &Preset) -> Vec<Use> {
         let id = self.trying.or_else(|| self.project.voices_of(p).get(self.voice).copied().flatten());
         let patch = id.and_then(|id| self.project.patch(id));
-        let keys = self.project.settings.keys_db;
+        let keys = db(self.project.settings.keys_db);
+        let (h, second) = (self.hands_of(p), self.second_of(p));
+        let split = h.mode == Mode::Split && second.is_some();
+        let find = |p: Option<&Patch>, slot: u32| p.and_then(|p| p.layers.iter().find(|l| l.slot == slot).cloned());
+        // `part` : 0 la partie principale, 1 la deuxième. En split, chacune garde sa moitié du clavier.
+        let play = |l: Layer, part: usize, alone: bool| {
+            let (a, b) = match part {
+                _ if !split || alone => (0, 127),
+                0 => (h.at, 127),
+                _ => (0, h.at - 1),
+            };
+            let (gain, octave) = if second.is_some() { (db(h.gain_db[part]), h.octave[part] as i32 * 12) } else { (1.0, 0) };
+            let (low, high) = (l.low.max(a), l.high.min(b));
+            Use {
+                low,
+                high,
+                shift: l.shift + octave,
+                // La main gauche plaque les accords, la droite garde sa mélodie.
+                chord: !split || part == 1,
+                ..Use::new(l.slot, low <= high, db(l.gain_db) * keys * gain)
+            }
+        };
         self.project
             .rack
             .iter()
@@ -437,9 +535,10 @@ impl Core {
                     let u = p.rack_use(s.id);
                     Use::new(s.id, u.on, db(u.gain_db))
                 }
-                Role::Instrument => match patch.and_then(|p| p.layers.iter().find(|l| l.slot == s.id)) {
-                    Some(l) => Use { low: l.low, high: l.high, shift: l.shift, ..Use::new(s.id, true, db(l.gain_db) * db(keys)) },
-                    None => Use::new(s.id, false, 1.0),
+                Role::Instrument => match (find(patch, s.id), find(second, s.id)) {
+                    (Some(l), both) => play(l, 0, both.is_some()),
+                    (None, Some(l)) => play(l, 1, false),
+                    (None, None) => Use::new(s.id, false, 1.0),
                 },
             })
             .collect()
@@ -495,6 +594,12 @@ impl Core {
             }
             Act::Shot(n) => self.shot(n as usize % SHOTS),
             Act::Record => self.record_toggle(),
+            Act::Dual => self.toggle_mode(Mode::Dual),
+            Act::Split => self.toggle_mode(Mode::Split),
+            Act::Chords => self.live.chords = !self.live.chords,
+            Act::Cutoff => self.tone.0 = if (v - 0.5).abs() < 0.012 { 0.0 } else { v * 2.0 - 1.0 },
+            Act::Resonance => self.tone.1 = v,
+            Act::KeysReverb => self.project.settings.keys_reverb = v,
             Act::VolMaster => self.project.settings.master_db = volume,
             Act::VolKeys => self.project.settings.keys_db = volume,
             // Le milieu du curseur laisse le son intact.
@@ -528,6 +633,65 @@ impl Core {
             }
         }
     }
+
+    // ---- Claviers branchés ----------------------------------------------
+
+    /// Le clavier sous les mains : le dernier joué.
+    pub fn board(&self) -> Option<(String, &Board)> {
+        let port = self.midi.main_port()?;
+        let b = self.boards.get(&port)?;
+        Some((port, b))
+    }
+    pub fn known(&self, port: &str) -> Option<&Known> {
+        let key = self.boards.get(port)?.key(port);
+        self.project.settings.keyboards.iter().find(|k| k.key == key)
+    }
+    /// Le nom à montrer : celui du musicien, sinon celui de l'appareil.
+    pub fn board_name(&self, port: &str) -> String {
+        let named = self.known(port).and_then(|k| k.name.clone());
+        named.or_else(|| self.boards.get(port).map(|b| b.label())).unwrap_or_else(|| port.into())
+    }
+    /// L'accompagnement du clavier est ignoré.
+    pub fn solo(&self, port: &str) -> bool {
+        self.known(port).and_then(|k| k.solo).unwrap_or_else(|| self.boards.get(port).is_some_and(|b| b.arranger()))
+    }
+    /// Retient un réglage propre à ce clavier.
+    pub fn remember(&mut self, port: &str, f: impl FnOnce(&mut Known)) {
+        let Some(key) = self.boards.get(port).map(|b| b.key(port)) else { return };
+        let all = &mut self.project.settings.keyboards;
+        let i = all.iter().position(|k| k.key == key).unwrap_or_else(|| {
+            all.push(Known { key, ..Default::default() });
+            all.len() - 1
+        });
+        f(&mut all[i]);
+        self.recognise(port);
+    }
+    /// Applique ce qu'on sait déjà de ce clavier.
+    fn recognise(&mut self, port: &str) {
+        let (span, flip) = self.known(port).map_or((None, false), |k| (k.span, k.flip));
+        if let (Some(s), Some(b)) = (span, self.boards.get_mut(port)) {
+            b.span = s;
+        }
+        self.midi.set_traits(port, self.solo(port), flip);
+    }
+    /// Suit les branchements.
+    fn watch_boards(&mut self) {
+        let midi = &self.midi;
+        self.boards.retain(|p, _| midi.on(p));
+        let new: Vec<String> = midi.ports.iter().filter(|p| midi.on(p) && !self.boards.contains_key(*p) && !clavier::virtual_port(p)).cloned().collect();
+        for port in new {
+            self.boards.insert(port.clone(), Board::from_port(&port));
+            self.recognise(&port);
+            self.say(format!("{} : branché", self.board_name(&port)));
+        }
+    }
+    /// Donne un rôle à la dernière molette tournée.
+    pub fn use_knob(&mut self, act: Act) {
+        if let Some((b, _, _)) = self.knob.take() {
+            self.hear(Event::Learned(Bind { act, ..b }));
+        }
+    }
+
     pub fn bind_of(&self, a: Act) -> Option<&Bind> {
         self.project.settings.binds.iter().find(|b| b.act == a)
     }
@@ -545,6 +709,18 @@ impl Core {
                 self.say(format!("{} : {}", b.act.name(), b.label()));
                 self.learned = Some(b);
             }
+            Event::Identity(port, msg) => {
+                if self.boards.get_mut(&port).is_some_and(|b| b.introduce(&msg)) {
+                    self.recognise(&port);
+                }
+            }
+            Event::Reach(port, key) => {
+                if self.boards.get_mut(&port).is_some_and(|b| b.reach(key)) {
+                    let span = self.boards[&port].span;
+                    self.remember(&port, |k| k.span = Some(span));
+                }
+            }
+            Event::Knob(b, v) => self.knob = Some((b, v, Instant::now())),
             Event::Program(_, n) => match self.project.settings.programs {
                 Programs::Sons => {
                     // Un son peut porter le numéro du bouton ; sinon les 8 premiers se suivent.
@@ -1172,7 +1348,7 @@ impl Core {
     fn slots_of(&self, p: &Preset) -> Vec<u32> {
         let voices = self.project.voices_of(p);
         let first = self.trying.or(voices.get(self.voice).copied().flatten());
-        let all = first.into_iter().chain(voices.iter().flatten().copied());
+        let all = first.into_iter().chain(self.second_of(p).map(|p| p.id)).chain(voices.iter().flatten().copied());
         all.filter_map(|v| self.project.patch(v)).flat_map(|p| p.layers.iter().map(|l| l.slot)).collect()
     }
     /// Un son de luxe est prêt, ou se chargera dès qu'une louange le demandera.
@@ -1260,6 +1436,7 @@ impl Core {
         let off = std::mem::take(&mut self.project.settings.midi_off);
         self.midi.refresh(&off, self.project.settings.midi_out.as_deref());
         self.project.settings.midi_off = off;
+        self.watch_boards();
         self.load_next();
         self.serve_fonts();
         for p in &mut self.rack {
@@ -1469,6 +1646,11 @@ impl Core {
         }
 
         self.wire();
+        let tone = (self.tone.0, self.tone.1, self.project.settings.keys_reverb);
+        if self.sent_tone != Some(tone) {
+            self.sent_tone = Some(tone);
+            self.send(Cmd::Tone(tone.0, tone.1, tone.2));
+        }
         let s = &self.project.settings;
         if self.sent_settings.as_ref() != Some(s) {
             let (s, old) = (s.clone(), self.sent_settings.take());
@@ -1588,6 +1770,99 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         false
+    }
+
+    /// Un projet à deux sons sur deux instruments, et un troisième qui partage le premier.
+    fn duo(name: &str) -> Core {
+        let dir = std::env::temp_dir().join(format!("selah-{name}-{}", std::process::id()));
+        let mut c = Core::new(Store::at(dir).unwrap(), Default::default());
+        let kind = c.project.rack.iter().find(|s| s.role == Role::Instrument).expect("un instrument").clone();
+        c.project.rack = [900, 901].map(|id| Slot { id, ..kind.clone() }).to_vec();
+        let layer = |slot| Layer { slot, ..Default::default() };
+        c.project.patches = [(1, 900), (2, 901), (3, 900)].map(|(id, s)| Patch { id, name: id.to_string(), layers: vec![layer(s)], program: None }).to_vec();
+        c.project.voices = vec![None; PATCHES];
+        (c.project.voices[0], c.project.voices[1], c.project.voices[2]) = (Some(1), Some(2), Some(3));
+        c.live = Preset::default();
+        (c.voice, c.trying) = (0, None);
+        c.project.hands = Hands::default();
+        c
+    }
+    fn uses(c: &Core) -> [Use; 2] {
+        c.wiring(&c.live).try_into().unwrap()
+    }
+
+    #[test]
+    fn dual_et_split() {
+        let mut c = duo("mains");
+        assert_eq!(uses(&c).map(|u| u.on), [true, false]);
+        // Le bouton prend le son voisin : il se passe quelque chose tout de suite.
+        c.act(Act::Dual, 1.0);
+        assert_eq!(c.second().map(|p| p.id), Some(2));
+        assert!(uses(&c).iter().all(|u| u.on && (u.low, u.high) == (0, 127) && u.chord));
+        c.act(Act::Split, 1.0);
+        let [r, l] = uses(&c);
+        assert_eq!(((r.low, r.high, r.chord), (l.low, l.high, l.chord)), ((55, 127, false), (0, 54, true)));
+        // Chaque main a son octave et son volume.
+        (c.hands_mut().octave[1], c.hands_mut().gain_db[1]) = (-1, -6.0);
+        let [r2, l2] = uses(&c);
+        assert_eq!((r2, l2.shift), (r, l.shift - 12));
+        assert!((l2.gain / l.gain - 0.501).abs() < 0.01);
+        // Changer le son de la main droite ne touche pas à la gauche.
+        c.set_voice(2);
+        assert_eq!((c.patch().unwrap().id, c.second().unwrap().id), (3, 2));
+        // La partie touchée à l'écran reçoit le chiffre suivant.
+        c.part = 1;
+        c.set_voice(0);
+        assert_eq!((c.voice, c.second().unwrap().id), (2, 1));
+        // Même instrument des deux côtés : il couvre tout, et l'écran le dit.
+        assert!(c.clash());
+        assert_eq!((uses(&c)[0].low, uses(&c)[0].high, uses(&c)[1].on), (0, 127, false));
+        c.act(Act::Split, 1.0);
+        assert_eq!((c.hands().mode, uses(&c).map(|u| u.on)), (Mode::Simple, [true, false]));
+        assert_eq!(uses(&c)[0].shift, 0);
+    }
+
+    #[test]
+    fn le_deuxieme_son_suit_la_louange_et_disparait_proprement() {
+        let mut c = duo("louange");
+        c.set_mode(Mode::Split);
+        c.set_own_voices(true);
+        c.hands_mut().at = 60;
+        assert_eq!((c.hands().at, c.project.hands.at), (60, 55));
+        assert!(c.slots_of(&c.live).contains(&901));
+        c.set_own_voices(false);
+        assert_eq!(c.hands().at, 55);
+        c.remove_patch(2);
+        assert_eq!((c.hands().mode, c.hands().second), (Mode::Simple, None));
+        assert_eq!(uses(&c).map(|u| u.on), [true, false]);
+        // Un seul son : le bouton explique au lieu de ne rien faire.
+        c.project.voices = vec![None; PATCHES];
+        c.project.voices[0] = Some(1);
+        c.set_mode(Mode::Dual);
+        assert!(c.hands().mode == Mode::Simple && c.toast.is_some());
+    }
+
+    #[test]
+    fn un_clavier_est_reconnu_et_retenu() {
+        let mut c = duo("clavier");
+        let port = "Digital Keyboard".to_string();
+        c.boards.insert(port.clone(), Board::from_port(&port));
+        assert_eq!((c.board_name(&port).as_str(), c.solo(&port)), ("Clavier Yamaha", true));
+        c.hear(Event::Identity(port.clone(), vec![0xF0, 0x7E, 0x7F, 6, 2, 0x43, 0, 0x44, 0x4B, 0x1C, 1, 0, 0, 0x7F, 0xF7]));
+        c.hear(Event::Reach(port.clone(), 21));
+        c.remember(&port, |k| k.name = Some("Mon DGX".into()));
+        // Rebranché ailleurs, sous un autre nom de prise : il se retrouve par sa carte d'identité.
+        let other = "2- Portable Grand".to_string();
+        c.boards.insert(other.clone(), Board::from_port(&other));
+        c.hear(Event::Identity(other.clone(), vec![0xF0, 0x7E, 0x7F, 6, 2, 0x43, 0, 0x44, 0x4B, 0x1C, 9, 0, 0, 0x7F, 0xF7]));
+        assert_eq!((c.board_name(&other).as_str(), c.boards[&other].width()), ("Mon DGX", 88));
+        // Une molette inconnue reçoit un rôle, et le garde.
+        let b = Bind { port, kind: 0xB0, chan: 0, num: 20, bank: 0, act: Act::Play };
+        c.hear(Event::Knob(b, 40));
+        c.use_knob(Act::Cutoff);
+        assert_eq!(c.bind_of(Act::Cutoff).map(|b| b.num), Some(20));
+        c.act(Act::Cutoff, 0.504);
+        assert_eq!(c.tone.0, 0.0);
     }
 
     /// Le parcours complet, sur la vraie carte son : premier lancement, chiffre, changement, retour.
