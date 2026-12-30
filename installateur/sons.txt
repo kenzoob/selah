@@ -1,0 +1,17 @@
+https://github.com/kenzoob/selah/releases/download/v1.1.0/Selah-1.1.0-banques.zip
+467247849 23c030430a28c58e4b827b81f00fc0637a85e7c6deeac034c8149fb085a33648
+50915664 Banques/cordes.sf2
+47556884 Banques/cuivres.sf2
+75934406 Banques/epianos.sf2
+18478486 Banques/harpe.sf2
+21768924 Banques/nappe-celeste.sf2
+21768924 Banques/nappe-chaude.sf2
+21768926 Banques/nappe-choeur.sf2
+21768924 Banques/nappe-claire.sf2
+21768926 Banques/nappe-cordes.sf2
+21768926 Banques/nappe-profonde.sf2
+159415804 Banques/pianos.sf2
+32731454 Banques/rhodes.sf2
+17143500 Banques/saxophones.sf2
+48312970 Banques/synthes.sf2
+1888 Banques/SOUNDS.md

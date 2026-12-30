@@ -26,12 +26,19 @@ The interface is in French.
 
 ## Install on Windows
 
-1. Get `Selah-1.1.0-windows.zip` from the [latest release](https://github.com/kenzoob/selah/releases/latest) and unzip it.
-2. Get `Selah-1.1.0-banques.zip` and unzip it in the same folder, so that `Banques` sits next to `Selah.exe`.
-3. Start `Selah.exe`.
+Get `Selah-Setup-1.1.0.exe` from the [latest release](https://github.com/kenzoob/selah/releases/latest)
+and double-click it. It asks whether you want the big sounds (467 MB to download), the shortcuts,
+and where to put Selah. No administrator rights needed.
 
-Without the banks, Selah still runs with lighter built-in sounds. Windows may
-show a warning at first launch because the app is not signed.
+- If the connection drops, the download picks up where it stopped.
+- No internet on that PC? Put `Selah-1.1.0-banques.zip` next to the setup, on a USB stick for instance. It will use it instead of downloading.
+- To update, run the newer setup. Sounds you already have are not downloaded again.
+- To remove Selah, use Windows Settings > Apps. Files you added yourself stay.
+
+The setup is not signed, so Windows may show a blue warning: "More info", then "Run anyway".
+
+Without the big sounds, Selah still runs with lighter built-in ones. If you'd rather not use the
+setup, unzip `Selah-1.1.0-windows.zip` and `Selah-1.1.0-banques.zip` in the same folder and start `Selah.exe`.
 
 Your songs and settings are kept in `Documents\Selah`. The user guide (French)
 is in [docs](docs/mode-d-emploi.pdf).
@@ -45,6 +52,14 @@ Tools on Windows).
 cargo build --release
 cargo test
 ```
+
+To make the Windows setup (one file, in `target\installateur`):
+
+```
+powershell -ExecutionPolicy Bypass -File installateur\fabriquer.ps1
+```
+
+Add `-Loops <folder>` to ship your own `.wav` loops instead of the usual ones.
 
 On Windows it is built and tested. The code is written to run on Linux and
 macOS too, but nobody has tried it there yet. If you do, please open an issue

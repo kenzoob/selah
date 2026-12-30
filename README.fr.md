@@ -25,13 +25,19 @@ Je voulais un truc simple pour jouer à l'église, sur mon PC.
 
 ## Installer sur Windows
 
-1. Prends `Selah-1.1.0-windows.zip` dans la [dernière version](https://github.com/kenzoob/selah/releases/latest) et décompresse-le.
-2. Prends `Selah-1.1.0-banques.zip` et décompresse-le dans le même dossier : `Banques` doit être à côté de `Selah.exe`.
-3. Lance `Selah.exe`.
+Prends `Selah-Setup-1.1.0.exe` dans la [dernière version](https://github.com/kenzoob/selah/releases/latest)
+et double-clique dessus. Tu choisis si tu veux les grands sons (467 Mo à télécharger), les raccourcis,
+et le dossier. Pas besoin d'être administrateur.
 
-Sans les banques, Selah marche quand même, avec des sons plus légers. Windows
-peut afficher un avertissement au premier lancement, parce que le logiciel
-n'est pas signé.
+- Si la connexion coupe, le téléchargement reprend là où il s'est arrêté.
+- Pas d'internet sur le PC ? Mets `Selah-1.1.0-banques.zip` à côté du setup, sur une clé USB par exemple. Il s'en sert au lieu de télécharger.
+- Pour mettre à jour, lance le nouveau setup. Les sons déjà là ne sont pas retéléchargés.
+- Pour enlever Selah : Paramètres de Windows > Applications. Les fichiers que tu as ajoutés restent.
+
+Le setup n'est pas signé, donc Windows peut afficher un avertissement bleu : « Informations complémentaires », puis « Exécuter quand même ».
+
+Sans les grands sons, Selah marche quand même, avec des sons plus légers. Si tu préfères te passer du
+setup, décompresse `Selah-1.1.0-windows.zip` et `Selah-1.1.0-banques.zip` dans le même dossier et lance `Selah.exe`.
 
 Tes louanges et tes réglages sont dans `Documents\Selah`. Le mode d'emploi est
 dans [docs](docs/mode-d-emploi.pdf).
@@ -45,6 +51,14 @@ Tools sur Windows).
 cargo build --release
 cargo test
 ```
+
+Pour fabriquer le setup Windows (un seul fichier, dans `target\installateur`) :
+
+```
+powershell -ExecutionPolicy Bypass -File installateur\fabriquer.ps1
+```
+
+Ajoute `-Loops <dossier>` pour y mettre tes propres loops `.wav` à la place des autres.
 
 Il est construit et testé sur Windows. Le code est prévu pour Linux et macOS,
 mais personne ne l'a encore essayé dessus. Si tu le fais, ouvre une issue et
