@@ -200,6 +200,10 @@ pub struct Synth {
     pedal: bool,
     soft: bool,
     bend: f32,
+    /// Position de la molette, −1 à 1, son amplitude en demi-tons et l'accordage.
+    pitch: f32,
+    range: f32,
+    cents: f32,
     wheel: f32,
     volume: f32,
     express: f32,
@@ -252,6 +256,9 @@ impl Synth {
             pedal: false,
             soft: false,
             bend: 1.0,
+            pitch: 0.0,
+            range: 2.0,
+            cents: 0.0,
             wheel: 0.0,
             volume: 1.0,
             express: 1.0,
@@ -614,7 +621,22 @@ impl Synth {
     }
 }
 
+impl Synth {
+    /// Reporte la molette et l'accordage sur les notes qui sonnent.
+    fn turn(&mut self) {
+        let b = 2f32.powf((self.pitch * self.range + self.cents / 100.0) / 12.0);
+        self.bend = b;
+        for v in self.voices.iter_mut().filter(|v| v.live) {
+            (0..v.n).for_each(|i| v.turn(i, b));
+        }
+    }
+}
+
 impl Plug for Synth {
+    fn tune(&mut self, range: f32, cents: f32) {
+        (self.range, self.cents) = (range, cents);
+        self.turn();
+    }
     fn midi(&mut self, m: [u8; 3]) {
         match m[0] & 0xF0 {
             0x90 if m[2] > 0 => self.start(m[1] & 127, crate::engine::hush(m[2], self.soft)),
@@ -634,17 +656,16 @@ impl Plug for Synth {
                     self.voices.iter_mut().for_each(|v| v.live = false);
                     *self.line = [[0.0; 2]; 2048];
                 }
-                121 => (self.wheel, self.volume, self.express, self.bend) = (0.0, 1.0, 1.0, 1.0),
+                121 => {
+                    (self.wheel, self.volume, self.express, self.pitch) = (0.0, 1.0, 1.0, 0.0);
+                    self.turn();
+                }
                 123 => self.voices.iter_mut().for_each(|v| (v.down, v.released) = (false, true)),
                 _ => {}
             },
             0xE0 => {
-                let v = (m[1] as i32 | (m[2] as i32) << 7) - 8192;
-                self.bend = 2f32.powf(v as f32 / 8192.0 * 2.0 / 12.0);
-                let b = self.bend;
-                for v in self.voices.iter_mut().filter(|v| v.live) {
-                    (0..v.n).for_each(|i| v.turn(i, b));
-                }
+                self.pitch = ((m[1] as i32 | (m[2] as i32) << 7) - 8192) as f32 / 8192.0;
+                self.turn();
             }
             _ => {}
         }
@@ -810,6 +831,28 @@ mod tests {
         }
         let (min, max) = levels.iter().fold((9f32, 0f32), |(a, b), l| (a.min(l.1), b.max(l.1)));
         assert!(max / min < 1.5, "niveaux trop différents : {levels:?}");
+    }
+
+    #[test]
+    fn pitch_et_accordage() {
+        for t in [Timbre::Orgue, Timbre::Cordes] {
+            let mut s = Synth::new(t);
+            s.midi([0x90, 57, 100]);
+            let hz = |s: &mut Synth, right: f32, wrong: f32| {
+                play(s, 0.3);
+                let b = play(s, 0.5);
+                (at(&b, right), at(&b, wrong))
+            };
+            // Une quinte plutôt qu'une octave : l'orgue sonne déjà aux octaves de sa note.
+            s.tune(7.0, 0.0);
+            s.midi([0xE0, 127, 127]);
+            let (a, b) = hz(&mut s, 329.63, 220.0);
+            assert!(a > b * 3.0, "une quinte : {a} contre {b}");
+            s.midi([0xE0, 0, 64]);
+            s.tune(2.0, 50.0);
+            let (a, b) = hz(&mut s, 220.0 * 2f32.powf(0.5 / 12.0), 220.0);
+            assert!(a > b * 3.0, "un quart de ton : {a} contre {b}");
+        }
     }
 
     #[test]

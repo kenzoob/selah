@@ -27,6 +27,8 @@ struct Voice {
     plugin: Arc<Mutex<Plugin>>,
     buf: AudioBuffers,
     queue: Vec<[u8; 3]>,
+    /// Molette de pitch, −8192 à 8191, et décalage qui accorde l'instrument.
+    pitch: (i32, i32),
     clock: (f64, f64, (i32, i32), bool),
     effect: bool,
 }
@@ -117,6 +119,7 @@ pub fn load(id: u32, path: &Path, class: Option<&str>, role: Role, state: &Path)
         plugin: plugin.clone(),
         buf: AudioBuffers::new(2, 2, BLOCK, SRF),
         queue: Vec::with_capacity(512),
+        pitch: (0, 0),
         clock: (120.0, 0.0, (4, 4), false),
         effect: role == Role::Effet,
     };
@@ -180,7 +183,23 @@ impl Loaded {
 }
 
 impl Plug for Voice {
-    fn midi(&mut self, msg: [u8; 3]) {
+    /// Un VST garde l'amplitude réglée chez lui. L'accordage passe par sa molette, qui va presque
+    /// toujours de −2 à +2 demi-tons.
+    fn tune(&mut self, _: f32, cents: f32) {
+        let by = (cents * 40.96) as i32;
+        if by != self.pitch.1 {
+            self.pitch.1 = by;
+            let v = self.pitch.0 + 8192;
+            self.midi([0xE0, (v & 127) as u8, (v >> 7) as u8]);
+        }
+    }
+
+    fn midi(&mut self, mut msg: [u8; 3]) {
+        if msg[0] & 0xF0 == 0xE0 {
+            self.pitch.0 = (msg[1] as i32 | (msg[2] as i32) << 7) - 8192;
+            let v = (self.pitch.0 + self.pitch.1 + 8192).clamp(0, 16383);
+            (msg[1], msg[2]) = ((v & 127) as u8, (v >> 7) as u8);
+        }
         if self.queue.len() < self.queue.capacity() {
             self.queue.push(msg);
         }

@@ -62,7 +62,20 @@ pub struct Font {
     /// Blocs silencieux d'affilée ; au-delà d'un moment, on ne calcule plus rien.
     quiet: u32,
     gain: f32,
+    /// Accord d'origine de la banque, corrigé.
+    cents: f32,
     color: Color,
+}
+
+/// Règle un paramètre que le MIDI appelle « enregistré », sur 14 bits.
+fn registered(synth: &mut Synthesizer, chan: i32, what: i32, v: i32) {
+    for (c, x) in [(101, 0), (100, what), (6, v >> 7), (38, v & 127), (101, 127), (100, 127)] {
+        synth.process_midi_message(chan, 0xB0, c, x);
+    }
+}
+/// Accord fin : 8192 au milieu, un demi-ton de chaque côté.
+fn fine(cents: f32) -> i32 {
+    (8192.0 + cents * 81.92).clamp(0.0, 16383.0) as i32
 }
 
 /// Prépare un son de la banque. À faire hors du fil audio.
@@ -87,22 +100,19 @@ pub fn plug(path: &Path, id: Option<&str>) -> Result<Font, String> {
     synth.process_midi_message(chan, 0xC0, program, 0);
     synth.set_master_volume(0.8);
     let known = luxe::find(path, &format!("{bank}:{program}"));
-    if let Some(l) = known.filter(|l| l.cents != 0.0) {
-        // Accord fin, tel que le MIDI le prévoit : 8192 au milieu, un demi-ton de chaque côté.
-        let v = (8192.0 + l.cents * 81.92) as i32;
-        for (c, x) in [(101, 0), (100, 1), (6, v >> 7), (38, v & 127), (101, 127), (100, 127)] {
-            synth.process_midi_message(chan, 0xB0, c, x);
-        }
+    let cents = known.map_or(0.0, |l| l.cents);
+    if cents != 0.0 {
+        registered(&mut synth, chan, 1, fine(cents));
     }
     let color = Color::new(known.map_or(Effect::Aucun, |l| l.effect));
-    Ok(Font { synth, chan, soft: false, quiet: u32::MAX, gain: known.map_or(1.0, |l| db(l.gain_db)), color })
+    Ok(Font { synth, chan, soft: false, quiet: u32::MAX, gain: known.map_or(1.0, |l| db(l.gain_db)), cents, color })
 }
 
 impl Plug for Font {
     fn midi(&mut self, m: [u8; 3]) {
         let cmd = (m[0] & 0xF0) as i32;
-        // Un changement de banque ou de programme venu du clavier changerait le son en cachette.
-        if cmd == 0xC0 || cmd == 0xB0 && matches!(m[1], 0 | 32) {
+        // Un changement de banque, de programme ou d'accordage venu du clavier changerait le son en cachette.
+        if cmd == 0xC0 || cmd == 0xB0 && matches!(m[1], 0 | 32 | 6 | 38 | 96..=101) {
             return;
         }
         if cmd == 0xB0 && m[1] == 120 {
@@ -116,6 +126,13 @@ impl Plug for Font {
         self.synth.process_midi_message(self.chan, cmd, m[1] as i32, v as i32);
         if cmd == 0x90 && m[2] > 0 {
             self.quiet = 0;
+        }
+    }
+    fn tune(&mut self, range: f32, cents: f32) {
+        registered(&mut self.synth, self.chan, 0, (range as i32) << 7);
+        // Une batterie ne s'accorde pas.
+        if self.chan != 9 {
+            registered(&mut self.synth, self.chan, 1, fine(self.cents + cents));
         }
     }
     fn transport(&mut self, _: f64, _: f64, _: (i32, i32), _: bool) {}
@@ -215,6 +232,22 @@ pub mod tests {
         assert!(Arc::ptr_eq(&open(&p).unwrap(), &f), "banque chargée deux fois");
         let mut b = vec![[0f32; 2]; 24_000];
         assert!(!s.process(&mut b));
+        // Le pitch du clavier suit l'amplitude réglée ; l'accordage survit à une remise à zéro.
+        for (bend, cents, want) in [(12.0, 0.0, 960.0), (2.0, 0.0, 538.8), (7.0, 50.0, 740.3)] {
+            s.tune(bend, cents);
+            s.midi([0xB0, 121, 0]);
+            s.midi([0xE0, 127, 127]);
+            s.midi([0x90, 69, 100]);
+            b.chunks_mut(BLOCK).for_each(|c| assert!(s.process(c)));
+            let f = hz(&b[4800..]);
+            assert!((f / want - 1.0f32).abs() < 0.01, "pitch de {bend} et {cents} centièmes : {f} Hz au lieu de {want}");
+            s.midi([0x80, 69, 0]);
+            b.chunks_mut(BLOCK).for_each(|c| {
+                s.process(c);
+            });
+        }
+        s.tune(2.0, 0.0);
+        s.midi([0xE0, 0, 64]);
         for (key, want) in [(69, 480.0), (81, 960.0)] {
             s.midi([0x90, key, 100]);
             b.chunks_mut(BLOCK).for_each(|c| assert!(s.process(c)));

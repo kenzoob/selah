@@ -16,6 +16,8 @@ pub struct Look {
     pub soft: Color32,
     pub faint: Color32,
     pub accent: Color32,
+    /// L'accent quand il écrit : plus sombre sur fond clair, pour se lire de loin.
+    pub tint: Color32,
     pub ink: Color32,
     pub bad: Color32,
 }
@@ -29,6 +31,7 @@ pub const DARK: Look = Look {
     soft: Color32::from_rgb(0xA8, 0xAF, 0xA7),
     faint: Color32::from_rgb(0x7D, 0x86, 0x80),
     accent: Color32::from_rgb(0xF2, 0xB6, 0x32),
+    tint: Color32::from_rgb(0xF2, 0xB6, 0x32),
     ink: Color32::from_rgb(0x1C, 0x17, 0x08),
     bad: Color32::from_rgb(0xE8, 0x7A, 0x5D),
 };
@@ -41,6 +44,7 @@ pub const LIGHT: Look = Look {
     soft: Color32::from_rgb(0x4B, 0x52, 0x4D),
     faint: Color32::from_rgb(0x6C, 0x72, 0x6B),
     accent: Color32::from_rgb(0xEB, 0xA8, 0x1C),
+    tint: Color32::from_rgb(0x8A, 0x57, 0x00),
     ink: Color32::from_rgb(0x1C, 0x17, 0x08),
     bad: Color32::from_rgb(0xA8, 0x36, 0x1B),
 };
@@ -76,6 +80,7 @@ pub fn install(ctx: &Context) {
     let text = f.families.get_mut(&FontFamily::Proportional).unwrap();
     text.insert(0, "instrument".into());
     text.insert(1, "alterations".into());
+    f.families.get_mut(&FontFamily::Monospace).unwrap().push("alterations".into());
     let mut chiffres = f.families[&FontFamily::Proportional].clone();
     chiffres.insert(0, "anton".into());
     f.families.insert(FontFamily::Name("chiffres".into()), chiffres);

@@ -219,6 +219,15 @@ pub struct Preset {
     pub octave: i8,
     /// Une touche joue l'accord entier, dans la tonalité.
     pub chords: bool,
+    /// L'accord continue quand on lève les mains, jusqu'au suivant.
+    pub hold: bool,
+    pub arp: Arp,
+    /// Paroles et accords, tels que le musicien les a écrits.
+    pub words: String,
+    /// Demi-tons ajoutés aux accords écrits.
+    pub words_shift: i8,
+    /// Son rang dans l'ordre du culte ; 0 : elle n'y est pas.
+    pub turn: u16,
     /// Les boucles partent dès qu'on rappelle la louange.
     pub autostart: bool,
 }
@@ -242,6 +251,11 @@ impl Default for Preset {
             transpose: 0,
             octave: 0,
             chords: false,
+            hold: false,
+            arp: Arp::default(),
+            words: String::new(),
+            words_shift: 0,
+            turn: 0,
             autostart: true,
         }
     }
@@ -272,6 +286,9 @@ impl Preset {
         self.shots.resize(SHOTS, None);
         self.bpm = if self.bpm.is_finite() { self.bpm.clamp(30.0, 260.0) } else { 80.0 };
         self.voices.resize(PATCHES, None);
+        self.arp.rate = self.arp.rate.clamp(1, 8);
+        self.arp.octaves = self.arp.octaves.clamp(1, 3);
+        self.words_shift = self.words_shift.clamp(-11, 11);
         if let Some(h) = &mut self.hands {
             h.repair();
         }
@@ -331,6 +348,31 @@ pub enum Mode {
     Dual,
     /// Un son par main.
     Split,
+}
+
+/// Le sens d'un arpège.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum Way {
+    #[default]
+    Up,
+    Down,
+    Both,
+}
+
+/// L'accord tenu, égrené sur le tempo.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Arp {
+    pub on: bool,
+    pub way: Way,
+    /// Notes par temps.
+    pub rate: u8,
+    pub octaves: u8,
+}
+impl Default for Arp {
+    fn default() -> Self {
+        Self { on: false, way: Way::Up, rate: 2, octaves: 1 }
+    }
 }
 
 /// Le deuxième son et le partage du clavier. Première valeur : le son choisi au chiffre
@@ -431,11 +473,17 @@ pub enum Act {
     Dual,
     Split,
     Chords,
+    Hold,
+    Arp,
+    /// Molette dont le milieu est la note juste.
+    Pitch,
+    /// Molette sans ressort : en bas la note juste, en haut l'amplitude entière.
+    PitchUp,
 }
 impl Act {
     /// Se règle avec un curseur ou une molette, pas avec un bouton.
     pub fn analog(self) -> bool {
-        matches!(self, Act::VolMaster | Act::VolKeys | Act::Filter | Act::Reverb | Act::Echo | Act::Cutoff | Act::Resonance | Act::KeysReverb)
+        matches!(self, Act::VolMaster | Act::VolKeys | Act::Filter | Act::Reverb | Act::Echo | Act::Cutoff | Act::Resonance | Act::KeysReverb | Act::Pitch | Act::PitchUp)
     }
     pub fn name(self) -> String {
         match self {
@@ -466,13 +514,17 @@ impl Act {
             Act::Dual => "Dual".into(),
             Act::Split => "Split".into(),
             Act::Chords => "Accords assistés".into(),
+            Act::Hold => "Tenir l'accord".into(),
+            Act::Arp => "Arpège".into(),
+            Act::Pitch => "Pitch (milieu = juste)".into(),
+            Act::PitchUp => "Pitch (bas = juste)".into(),
         }
     }
     pub fn all() -> Vec<Act> {
         let mut v: Vec<Act> = (0..PATCHES as u8).map(Act::Voice).collect();
         v.extend([Act::NextSong, Act::PrevSong, Act::Play, Act::Tap, Act::Click, Act::Fade, Act::Silence]);
         v.extend([Act::TransposeDown, Act::TransposeUp, Act::OctaveDown, Act::OctaveUp, Act::Record]);
-        v.extend([Act::Dual, Act::Split, Act::Chords, Act::Cutoff, Act::Resonance, Act::KeysReverb]);
+        v.extend([Act::Dual, Act::Split, Act::Chords, Act::Hold, Act::Arp, Act::Pitch, Act::PitchUp, Act::Cutoff, Act::Resonance, Act::KeysReverb]);
         v.extend([Act::VolKeys, Act::VolMaster, Act::Filter, Act::Reverb, Act::Echo]);
         v.extend((0..PRESETS as u8).map(Act::Song));
         v.extend((0..TRACKS as u8).map(Act::Track));
@@ -585,12 +637,18 @@ pub struct Settings {
     pub keys_db: f32,
     /// Toucher : sous 1 plus facile à faire sonner, au-dessus plus dur.
     pub touch: f32,
+    /// Demi-tons parcourus par la molette de pitch, de chaque côté.
+    pub bend: u8,
+    /// Accordage du clavier, en centièmes de demi-ton.
+    pub tune: i8,
     /// Réverbération ajoutée au son du clavier, 0 à 1.
     pub keys_reverb: f32,
     /// Claviers déjà rencontrés.
     pub keyboards: Vec<Known>,
     /// Le panneau des louanges et des loops est ouvert sur l'écran Jouer.
     pub loops_open: bool,
+    /// Taille des paroles à l'écran ; 0 : la plus grande qui montre tout.
+    pub words_size: f32,
     pub binds: Vec<Bind>,
     pub programs: Programs,
     pub midi_out: Option<String>,
@@ -627,10 +685,13 @@ impl Default for Settings {
             azerty: None,
             keys_db: 0.0,
             touch: 1.0,
+            bend: 2,
+            tune: 0,
             keys_reverb: 0.0,
             keyboards: vec![],
             favorites: vec![],
             loops_open: false,
+            words_size: 0.0,
             binds: vec![],
             programs: Programs::Sons,
             midi_out: None,
@@ -761,6 +822,8 @@ impl Project {
         self.settings.buffer = self.settings.buffer.clamp(64, 4096);
         self.settings.zoom = self.settings.zoom.clamp(0.6, 2.0);
         self.settings.touch = self.settings.touch.clamp(0.4, 2.0);
+        self.settings.bend = self.settings.bend.clamp(1, 12);
+        self.settings.tune = self.settings.tune.clamp(-50, 50);
         self.settings.keys_reverb = if self.settings.keys_reverb.is_finite() { self.settings.keys_reverb.clamp(0.0, 1.0) } else { 0.0 };
         for k in &mut self.settings.keyboards {
             k.span = k.span.filter(|(a, b)| a < b && *b < 128);

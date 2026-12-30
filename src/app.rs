@@ -2,7 +2,7 @@
 
 use crate::core::Core;
 use crate::model::*;
-use crate::ui::{choix, instruments, picker, play, record, settings, sounds, style, tempo};
+use crate::ui::{choix, instruments, louange, picker, play, record, settings, sounds, style, tempo};
 use crate::ui::style::*;
 use eframe::egui::*;
 use std::path::PathBuf;
@@ -32,6 +32,8 @@ pub struct App {
     pub picker: Option<picker::Picker>,
     /// La page pour changer de son, quand elle est ouverte.
     pub choice: Option<choix::Choice>,
+    /// Paroles ou ordre du culte, ouverts sous les huit sons.
+    pub page: louange::Page,
     pub sounds: sounds::State,
     pub plugs: instruments::State,
     /// Mesure affichée : celle qui joue, pas celle qui attend.
@@ -56,6 +58,7 @@ impl App {
             tab: Tab::Play,
             picker: None,
             choice: None,
+            page: Default::default(),
             sounds: Default::default(),
             plugs: Default::default(),
             meter: Meter::default(),
@@ -262,7 +265,7 @@ impl eframe::App for App {
             }
         }
         // Le clavier dessiné n'est plus là pour relâcher sa touche.
-        if (self.tab != Tab::Play || self.core.project.settings.loops_open)
+        if (self.tab != Tab::Play || self.core.project.settings.loops_open || self.page != louange::Page::None)
             && let Some(k) = self.finger.take()
         {
             self.core.midi.send([0x80, k, 0]);

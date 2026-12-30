@@ -228,6 +228,16 @@ impl Ear {
                 }
             };
         };
+        // Droit aux instruments, sans passer par l'écran : une molette de pitch ne supporte aucun retard.
+        if matches!(act, Act::Pitch | Act::PitchUp) {
+            let x = m[2] as u16;
+            let v = match act {
+                Act::PitchUp => 8192 + x * 64 + x / 2,
+                _ if x <= 64 => x * 128,
+                _ => 8192 + (x - 64) * 130,
+            };
+            return (None, self.play([0xE0 | chan, (v & 127) as u8, (v >> 7) as u8]));
+        }
         if act.analog() {
             return (Some(Event::Act(act, m[2] as f32 / 127.0)), None);
         }
@@ -565,6 +575,21 @@ mod tests {
         assert!(teach(&mut e, &s, Act::Click, t, &[0xB0, 21, 127]));
         assert_eq!(e.hear(at(5000), &[0xB0, 21, 0]).0, Some(Event::Act(Act::Click, 1.0)));
         assert_eq!(e.hear(at(8000), &[0xB0, 21, 127]).0, Some(Event::Act(Act::Click, 1.0)));
+    }
+
+    #[test]
+    fn n_importe_quelle_molette_fait_le_pitch() {
+        let t = Instant::now();
+        let bend = |m: Option<[u8; 3]>| m.map(|m| (m[0], m[1] as i32 | (m[2] as i32) << 7));
+        // À ressort : juste au milieu, tout en bas, tout en haut. Sans ressort : juste en bas.
+        for (act, want) in [(Act::Pitch, [(0, 0), (64, 8192), (127, 16382)]), (Act::PitchUp, [(0, 8192), (64, 12320), (127, 16383)])] {
+            let (mut e, s) = ear();
+            assert!(teach(&mut e, &s, act, t, &[0xB0, 1, 50]));
+            for (x, v) in want {
+                let (ev, play) = e.hear(t, &[0xB0, 1, x]);
+                assert_eq!((ev, bend(play)), (None, Some((0xE0, v))), "{act:?} {x}");
+            }
+        }
     }
 
     #[test]

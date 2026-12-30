@@ -156,7 +156,7 @@ impl Core {
         });
         let mut project = project;
         match crate::upgrade::run(&mut project, &store) {
-            Ok(true) if !first => toast = toast.or(Some("Nouveaux sons sur 1 à 8, vraies nappes, et une page « Louanges »".into())),
+            Ok(true) if !first => toast = toast.or(Some("Nouveaux pianos, nappes, marimba, talking drum… Clique sur un son pour en changer".into())),
             Ok(_) => {}
             Err(e) => toast = Some(format!("Les nouveaux sons n'ont pas pu être ajoutés : {e}")),
         }
@@ -548,7 +548,18 @@ impl Core {
             .collect()
     }
     fn keys(&self, p: &Preset) -> Keys {
-        Keys { shift: p.transpose as i32 + 12 * p.octave as i32, chord: p.chords.then_some(p.key), touch: self.project.settings.touch }
+        let (s, h) = (&self.project.settings, self.hands_of(p));
+        Keys {
+            shift: p.transpose as i32 + 12 * p.octave as i32,
+            chord: p.chords.then_some(p.key),
+            touch: s.touch,
+            hold: p.hold,
+            arp: p.arp,
+            // En split, la droite garde sa mélodie.
+            top: if h.mode == Mode::Split && self.second_of(p).is_some() { h.at - 1 } else { 127 },
+            bend: s.bend as f32,
+            tune: s.tune as f32,
+        }
     }
     /// Envoie ce qui a changé dans les sons du clavier.
     fn wire(&mut self) {
@@ -601,6 +612,10 @@ impl Core {
             Act::Dual => self.toggle_mode(Mode::Dual),
             Act::Split => self.toggle_mode(Mode::Split),
             Act::Chords => self.live.chords = !self.live.chords,
+            Act::Hold => self.live.hold = !self.live.hold,
+            Act::Arp => self.live.arp.on = !self.live.arp.on,
+            // Déjà parti aux instruments, voir `midi`.
+            Act::Pitch | Act::PitchUp => {}
             Act::Cutoff => self.tone.0 = if (v - 0.5).abs() < 0.012 { 0.0 } else { v * 2.0 - 1.0 },
             Act::Resonance => self.tone.1 = v,
             Act::KeysReverb => self.project.settings.keys_reverb = v,
@@ -620,6 +635,17 @@ impl Core {
     }
     /// Louange suivante ou précédente, d'une page à l'autre, sans s'arrêter aux cases vides.
     fn step_song(&mut self, d: i32) {
+        let order = self.order();
+        if !order.is_empty() {
+            let at = self.at.and_then(|x| order.iter().position(|y| *y == x)).map(|i| i as i32);
+            // Hors de l'ordre du culte, « suivante » le commence.
+            let i = at.map_or(if d > 0 { 0 } else { -1 }, |i| i + d);
+            let Some((b, k)) = usize::try_from(i).ok().and_then(|i| order.get(i)).copied() else {
+                return self.say(if d > 0 { "C'était la dernière louange" } else { "C'est la première louange" });
+            };
+            self.bank = b;
+            return self.recall(k);
+        }
         let n = (self.project.banks.len() * PRESETS) as i32;
         let mut i = match self.at {
             Some((b, k)) => (b * PRESETS + k) as i32,
@@ -636,6 +662,52 @@ impl Core {
                 return self.recall(k);
             }
         }
+    }
+
+    // ---- Ordre du culte et paroles --------------------------------------
+
+    /// Les louanges du culte, dans l'ordre choisi. Le rang vit dans la louange :
+    /// la déplacer, l'effacer ou annuler ne dérègle jamais la liste.
+    pub fn order(&self) -> Vec<(usize, usize)> {
+        let mut v: Vec<_> = self.project.banks.iter().enumerate()
+            .flat_map(|(b, x)| x.presets.iter().enumerate().filter_map(move |(k, p)| Some((p.as_ref()?.turn, (b, k)))))
+            .filter(|x| x.0 > 0)
+            .collect();
+        v.sort();
+        v.into_iter().map(|x| x.1).collect()
+    }
+    pub fn set_order(&mut self, list: &[(usize, usize)]) {
+        self.snapshot("ordre du culte");
+        for (b, x) in self.project.banks.iter_mut().enumerate() {
+            for (k, p) in x.presets.iter_mut().enumerate() {
+                if let Some(p) = p {
+                    p.turn = list.iter().position(|y| *y == (b, k)).map_or(0, |i| i as u16 + 1);
+                }
+            }
+        }
+        if let Some(t) = self.stored().map(|p| p.turn) {
+            self.live.turn = t;
+        }
+    }
+    /// Le nom de la louange qui vient après, si le culte a un ordre.
+    pub fn next_song(&self) -> Option<&str> {
+        let order = self.order();
+        let i = order.iter().position(|x| Some(*x) == self.at)?;
+        let (b, k) = *order.get(i + 1)?;
+        Some(&self.project.banks[b].presets[k].as_ref()?.name)
+    }
+    /// Les paroles s'enregistrent tout de suite, sans toucher au reste de la louange.
+    pub fn set_words(&mut self, words: String, shift: i8) {
+        self.live.words = words.clone();
+        self.live.words_shift = shift;
+        if let Some((b, k)) = self.at
+            && let Some(p) = &mut self.project.banks[b].presets[k]
+        {
+            (p.words, p.words_shift) = (words, shift);
+        }
+    }
+    pub fn before_words(&mut self) {
+        self.snapshot("paroles");
     }
 
     // ---- Claviers branchés ----------------------------------------------
@@ -937,6 +1009,7 @@ impl Core {
     pub fn create(&mut self, n: usize, copy: bool) {
         self.snapshot("nouvelle louange");
         let mut p = if copy { self.live.clone() } else { Preset::default() };
+        p.turn = 0;
         p.name = if copy && !p.name.is_empty() { format!("{} (copie)", p.name) } else { format!("Louange {}", n + 1) };
         self.project.banks[self.bank].presets[n] = Some(p);
         self.edit = true;
@@ -1837,6 +1910,38 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         false
+    }
+
+    /// « Suivante » suit l'ordre du culte, d'une page à l'autre, et s'arrête au bout.
+    #[test]
+    fn suit_l_ordre_du_culte() {
+        let dir = std::env::temp_dir().join(format!("selah-ordre-{}", std::process::id()));
+        let mut c = Core::new(Store::at(dir).unwrap(), Default::default());
+        let all: Vec<_> = (0..c.project.banks.len()).flat_map(|b| (0..PRESETS).map(move |k| (b, k)))
+            .filter(|&(b, k)| c.project.banks[b].presets[k].is_some()).collect();
+        let list = [*all.last().unwrap(), all[0], all[2]];
+        c.set_order(&list);
+        assert_eq!(c.order(), list);
+        for want in list {
+            c.step_song(1);
+            assert_eq!(c.at, Some(want));
+        }
+        assert_eq!(c.next_song(), None);
+        c.step_song(1);
+        assert_eq!(c.at, Some(list[2]), "au bout, on ne bouge plus");
+        c.step_song(-1);
+        assert_eq!(c.at, Some(list[1]));
+        // Les paroles restent dans leur louange, et l'ordre s'annule.
+        c.set_words("[Sol]Un mot".into(), 2);
+        c.step_song(1);
+        assert_eq!(c.live.words, "");
+        c.step_song(-1);
+        assert_eq!((c.live.words.as_str(), c.live.words_shift), ("[Sol]Un mot", 2));
+        c.set_order(&[]);
+        assert!(c.order().is_empty());
+        c.undo();
+        assert_eq!(c.order(), list);
+        assert_eq!(c.live.words, "[Sol]Un mot");
     }
 
     /// Un projet à deux sons sur deux instruments, et un troisième qui partage le premier.

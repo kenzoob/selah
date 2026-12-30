@@ -17,7 +17,11 @@ Je voulais un truc simple pour jouer à l'église, sur mon PC.
 - Les louanges sur F1 à F10, avec leur tempo, leur tonalité, leurs loops et leur nappe. La suivante entre à la prochaine mesure.
 - Des loops qui suivent le tempo et la tonalité. Tu peux ajouter les tiennes.
 - Des nappes tenues, dans la tonalité du chant.
-- Transposition, octave, accords à un doigt, sons superposés, clavier coupé en deux.
+- Transposition, octave, accords à un doigt, arpège, sons superposés, clavier coupé en deux.
+- Le pitch, avec l'amplitude que tu veux, sur la molette ou le bouton que tu veux.
+- Des rythmes que tu modifies pas à pas, de l'alujo au highlife, avec un talking drum.
+- Les paroles et les accords de chaque louange à l'écran. Les accords suivent la transposition.
+- L'ordre du culte : tu ranges les louanges, puis tu passes de l'une à l'autre.
 - Trouve le tempo d'une chanson, depuis un fichier ou depuis ce que joue le PC.
 - Un métronome qui peut sortir à part.
 - Lit les banques SF2 et les instruments VST3. Les VST2 ne sont pas lus.

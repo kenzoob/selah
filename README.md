@@ -18,7 +18,11 @@ The interface is in French.
 - Songs on F1 to F10, each with its tempo, key, loops and pad. A new song comes in on the next bar.
 - Loops that follow the tempo and the key. You can add your own files.
 - Held ambient pads, in the key of the song.
-- Transpose, octave, one-finger chords, layered sounds, split keyboard.
+- Transpose, octave, one-finger chords, arpeggiator, layered sounds, split keyboard.
+- Pitch bend with the range you want, on the wheel or knob you want.
+- Drum loops you can edit step by step, from alujo to highlife, with a talking drum.
+- Words and chords of each song on screen. The chords follow when you transpose.
+- Order of service: put the songs in order, then go from one to the next.
 - Finds the tempo of a song, from a file or from what the computer is playing.
 - Metronome that can go to a separate output.
 - Loads SF2 banks and VST3 instruments. VST2 is not supported.

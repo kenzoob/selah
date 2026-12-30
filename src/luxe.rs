@@ -316,6 +316,74 @@ mod tests {
         }
     }
 
+    /// Les essais à écouter : la même phrase, un son après l'autre, tels que Selah les joue.
+    /// SELAH_LIVRAISON=dossier, SELAH_ECOUTE=dossier
+    #[test]
+    #[ignore]
+    fn essais() {
+        use crate::engine::{BLOCK, Plug};
+        // Temps, note, force, durée : en temps de la mesure.
+        type Note = (f32, u8, u8, f32);
+        let mut piano: Vec<Note> = vec![];
+        for (bar, (bass, chord, tune)) in [(38, [57, 62, 66], [78, 76, 74, 69]), (33, [57, 61, 64], [73, 76, 81, 76]), (35, [59, 62, 66], [78, 81, 83, 81]), (31, [59, 62, 67], [79, 78, 76, 74])].into_iter().enumerate() {
+            let t = bar as f32 * 4.0;
+            piano.extend([(t, bass, 70, 3.9), (t, bass + 12, 62, 3.9)]);
+            for i in 0..8 {
+                piano.push((t + i as f32 * 0.5, chord[[0, 1, 2, 1][i % 4]], 48 + (i % 2) as u8 * 6 + bar as u8 * 4, 3.9 - i as f32 * 0.45));
+            }
+            for (i, n) in tune.into_iter().enumerate() {
+                piano.push((t + i as f32, n, 76 + [8, 0, 6, 0][i] + bar as u8 * 4, 1.0));
+            }
+        }
+        let pad: Vec<Note> = [[38, 57, 62, 66, 69], [45, 57, 61, 64, 69], [47, 59, 62, 66, 71], [43, 59, 62, 67, 74]].iter().enumerate()
+            .flat_map(|(b, c)| c.map(|n| (b as f32 * 4.0, n, 84, 4.0))).collect();
+        let mut mallet: Vec<Note> = vec![];
+        for (i, n) in [62, 69, 74, 78, 74, 69, 62, 71, 74, 79, 74, 71, 61, 69, 73, 76, 81, 76, 78, 76, 74, 71, 69, 74].into_iter().enumerate() {
+            mallet.push((i as f32 / 3.0 * 2.0, n, if i % 3 == 0 { 100 } else { 78 }, 0.6));
+        }
+        mallet.extend([(16.0, 62, 95, 2.0), (16.0, 74, 100, 2.0)]);
+        let dir = PathBuf::from(std::env::var("SELAH_LIVRAISON").unwrap()).join("Banques");
+        let to = PathBuf::from(std::env::var("SELAH_ECOUTE").unwrap());
+        for (file, bpm, room, notes, names) in [
+            ("essai-pianos", 92.0, 0.2, &piano, ["Piano Headroom", "Piano Headroom scène", "Piano Headroom doux", "Piano de scène"]),
+            ("essai-nappes", 96.0, 0.0, &pad, ["Nappe louange", "Cordes d'église", "Voix du ciel", "Nappe étoilée"]),
+            ("essai-lames", 150.0, 0.2, &mallet, ["Marimba", "Balafon", "Vibraphone", "Steel drum"]),
+        ] {
+            let mut all: Vec<Frame> = vec![];
+            for name in names {
+                let l = ALL.iter().find(|l| l.name == name).unwrap();
+                let mut p = crate::sf2::plug(&dir.join(format!("{}.sf2", l.file)), Some(&l.class())).unwrap();
+                let beat = 60.0 / bpm * SRF as f32;
+                let mut ev: Vec<(usize, [u8; 3])> = notes.iter().flat_map(|&(t, n, v, d)| [((t * beat) as usize, [0x90, n, v]), (((t + d) * beat) as usize - 200, [0x80, n, 0])]).collect();
+                ev.sort_by_key(|e| e.0);
+                let end = ev.last().unwrap().0 + 2 * SRF as usize;
+                let mut rev = crate::fx::Reverb::new();
+                let (mut at, mut k, from) = (0, 0, all.len());
+                while at < end {
+                    while k < ev.len() && ev[k].0 <= at {
+                        p.midi(ev[k].1);
+                        k += 1;
+                    }
+                    let mut b = [[0f32; 2]; BLOCK];
+                    p.process(&mut b);
+                    let send = b.map(|f| f.map(|v| v * room));
+                    rev.run(&send, &mut b);
+                    all.extend(b);
+                    at += BLOCK;
+                }
+                let n = all.len();
+                for i in 0..24_000 {
+                    all[n - 1 - i].iter_mut().for_each(|v| *v *= i as f32 / 24_000.0);
+                }
+                let top = all[from..].iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+                println!("{file} {name} à {:.0} s, crête {top:.2}", from as f64 / SRF);
+            }
+            let top = all.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+            all.iter_mut().flatten().for_each(|v| *v *= 0.9 / top.max(0.9));
+            crate::audio_file::write_wav(&to.join(format!("{file}.wav")), &all).unwrap();
+        }
+    }
+
     /// Volume perçu de chaque son, à comparer au piano calculé qui sert de repère.
     /// SELAH_LIVRAISON=dossier ; SELAH_FILTRE=banque pour n'en mesurer qu'une.
     #[test]

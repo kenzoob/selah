@@ -179,12 +179,30 @@ fn sounds(app: &mut App, ui: &mut Ui, r: Rect) {
     }
     text(ui, h.0, Align2::LEFT_CENTER, "Mes sons", body(T_BIG), l.text);
     c.skip(vec2(0.0, 8.0));
+    let id = Id::new("chercher-mes-sons");
+    let mut find: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if ui.place(c.top(H), TextEdit::singleline(&mut find).hint_text("Chercher : piano, marimba, nappe…").margin(Margin::symmetric(10, 8))).changed() {
+        ui.data_mut(|d| d.insert_temp(id, find.clone()));
+    }
+    c.skip(vec2(0.0, 8.0));
+    let shelves = super::choix::shelves(&app.core.project, &find);
+    if shelves.iter().all(|s| s.1.is_empty()) {
+        let r = c.top(60.0);
+        text(ui, r, Align2::CENTER_CENTER, "Aucun son ne porte ce nom", body(T), l.soft);
+    }
     let mut pick = None;
     ui.scope_builder(UiBuilder::new().max_rect(c.0).id_salt("sons"), |ui| {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let w = ui.available_width() - 10.0;
-            for p in &app.core.project.patches {
+            let rows = shelves.iter().filter(|s| !s.1.is_empty()).flat_map(|(f, v)| std::iter::once((Some(*f), 0)).chain(v.iter().map(|x| (None, x.0))));
+            for (family, id) in rows {
+                if let Some(f) = family {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+                    text(ui, r.with_min_y(r.min.y + 6.0), Align2::LEFT_CENTER, f, body(T_SMALL), l.soft);
+                    continue;
+                }
+                let Some(p) = app.core.project.patch(id) else { continue };
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
                 let on = app.core.trying == Some(p.id);
                 if on || resp.hovered() {
@@ -195,7 +213,7 @@ fn sounds(app: &mut App, ui: &mut Ui, r: Rect) {
                 text(ui, r, Align2::LEFT_CENTER, &p.name, body(T), if broken { l.bad } else { l.text });
                 // Les touches qui le portent.
                 let on_keys: Vec<_> = app.core.voices().iter().enumerate().filter(|(_, v)| **v == Some(p.id)).map(|(i, _)| (i + 1).to_string()).collect();
-                text(ui, r, Align2::RIGHT_CENTER, &on_keys.join(" "), digits(17.0), l.accent);
+                text(ui, r, Align2::RIGHT_CENTER, &on_keys.join(" "), digits(17.0), l.tint);
                 if resp.clicked() {
                     pick = Some(p.id);
                 }
@@ -224,7 +242,7 @@ fn add(app: &mut App, ui: &mut Ui, r: Rect) {
     // La lecture bloque quelques secondes : l'écran le dit d'abord, elle part à l'image suivante.
     if let Some((path, frames)) = &mut app.plugs.reading {
         let line = c.top(24.0);
-        text(ui, line, Align2::LEFT_CENTER, &format!("Lecture de {}…", vst::title(path)), body(T), l.accent);
+        text(ui, line, Align2::LEFT_CENTER, &format!("Lecture de {}…", vst::title(path)), body(T), l.tint);
         *frames += 1;
         if *frames > 3 {
             let path = path.clone();
@@ -340,7 +358,7 @@ fn list(ui: &mut Ui, r: Rect, names: &[String]) -> Option<usize> {
                 }
                 let r = r.shrink2(vec2(10.0, 0.0));
                 text(ui, r, Align2::LEFT_CENTER, n, body(T), l.text);
-                text(ui, r, Align2::RIGHT_CENTER, "Prendre", body(T_SMALL), if resp.hovered() { l.accent } else { l.faint });
+                text(ui, r, Align2::RIGHT_CENTER, "Prendre", body(T_SMALL), if resp.hovered() { l.tint } else { l.faint });
                 if resp.clicked() {
                     out = Some(i);
                 }
@@ -374,7 +392,9 @@ fn detail(app: &mut App, ui: &mut Ui, r: Rect) {
         return;
     }
     h.0.max.x -= GAP;
-    ui.place(h.left(270.0), TextEdit::singleline(&mut p.name).vertical_align(Align::Center).margin(Margin::symmetric(9, 0)));
+    // Les huit chiffres d'abord ; le nom prend ce qui reste.
+    let name = (h.0.width() - 96.0 - 32.0 * PATCHES as f32).clamp(120.0, 270.0);
+    ui.place(h.left(name), TextEdit::singleline(&mut p.name).vertical_align(Align::Center).margin(Margin::symmetric(9, 0)));
     h.skip(vec2(16.0, 0.0));
     let w = text(ui, h.0, Align2::LEFT_CENTER, "Chiffre", body(T), l.soft);
     h.skip(vec2(w + 10.0, 0.0));

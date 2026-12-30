@@ -196,6 +196,17 @@ fn midi(app: &mut App, ui: &mut Ui, area: Rect) {
     r.title(ui, "Jeu");
     let t = [(0.7, "Léger".to_owned()), (1.0, "Normal".into()), (1.4, "Lourd".into())];
     choose(ui, r.row(ui, "Toucher"), "toucher", &mut s.touch, &t);
+    let t = super::jeu::BENDS.map(|n| (n, if n == 12 { "Une octave".to_owned() } else { format!("{n} demi-ton{}", if n > 1 { "s" } else { "" }) }));
+    choose(ui, r.row(ui, "Pitch"), "pitch", &mut s.bend, &t);
+    let v = r.row(ui, "Accordage");
+    let la = |c: i8| 440.0 * 2f32.powf(c as f32 / 1200.0);
+    let mut p = (s.tune as f32 + 50.0) / 100.0;
+    if slide(ui, v, "", &mut p, 0.5, &format!("La {:.1} Hz", la(s.tune)), s.tune != 0)
+        .on_hover_text("Pour s'accorder sur un orgue ou un piano qui n'est pas à 440. Double-clic pour revenir.")
+        .changed()
+    {
+        s.tune = (p * 100.0 - 50.0).round() as i8;
+    }
     let v = [(Programs::Sons, "Change le son".to_owned()), (Programs::Louanges, "Change la louange".into()), (Programs::Rien, "Ne fait rien".into())];
     choose(ui, r.row(ui, "Touches de son"), "programmes", &mut s.programs, &v);
     r.gap();

@@ -2,6 +2,7 @@
 
 use super::choix::{Choice, Place};
 use super::jeu;
+use super::louange::{self, Page};
 use super::picker::{Picker, Target};
 use super::style::*;
 use super::style::text;
@@ -16,6 +17,19 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect) {
     let head = c.top(H);
     voices_head(app, ui, head);
     c.skip(vec2(0.0, 8.0));
+    if app.core.at.is_none() && matches!(app.page, Page::Words { .. }) {
+        app.page = Page::None;
+    }
+    if app.page != Page::None {
+        let r = c.top((c.0.height() * 0.17).clamp(72.0, 110.0));
+        voices(app, ui, r);
+        c.skip(vec2(0.0, 10.0));
+        match app.page {
+            Page::Words { edit } => louange::words(app, ui, c.0, edit),
+            _ => louange::order(app, ui, c.0),
+        }
+        return transport(app, ui, strip);
+    }
     let open = app.core.project.settings.loops_open;
     if open {
         let r = c.top((c.0.height() * 0.22).clamp(80.0, 140.0));
@@ -47,6 +61,13 @@ fn voices_head(app: &mut App, ui: &mut Ui, r: Rect) {
     let w = text(ui, c.0, Align2::LEFT_CENTER, "Mes sons", body(T_BIG), l.text);
     c.skip(vec2(w + 20.0, 0.0));
     jeu::badge(app, ui, &mut c);
+    if app.core.at.is_some() {
+        c.0.max.x -= GAP;
+        let on = matches!(app.page, Page::Words { .. });
+        if button(ui, c.right(82.0), "Paroles", if on { Tone::Lit } else { Tone::Plain }).on_hover_text("Les paroles et les accords de cette louange").clicked() {
+            app.page = if on { Page::None } else { Page::Words { edit: false } };
+        }
+    }
     if app.core.at.is_some() {
         c.0.max.x -= 16.0;
         let label = "Propres à cette louange";
@@ -212,7 +233,7 @@ fn transport(app: &mut App, ui: &mut Ui, r: Rect) {
             ui.painter().rect_stroke(b, SMALL, Stroke::new(1.0, l.line), StrokeKind::Inside);
         }
         let count = playing && beat < 0.0;
-        text(ui, b, Align2::CENTER_CENTER, &(i + 1).to_string(), digits(18.0), if on { l.ink } else if count { l.accent } else { l.faint });
+        text(ui, b, Align2::CENTER_CENTER, &(i + 1).to_string(), digits(18.0), if on { l.ink } else if count { l.tint } else { l.faint });
     }
     beats.skip(Vec2::ZERO);
     c.skip(vec2(14.0, 0.0));
@@ -240,10 +261,12 @@ fn transport(app: &mut App, ui: &mut Ui, r: Rect) {
         app.core.live.click = !on;
     }
 
-    let open = app.core.project.settings.loops_open;
+    // Une page ouverte se referme d'abord : « Loops » mène toujours aux loops.
+    let open = app.core.project.settings.loops_open && app.page == Page::None;
     let door = button(ui, c.right(84.0), "Loops", if open { Tone::Lit } else { Tone::Plain });
     if door.on_hover_text(if open { "Revenir au clavier" } else { "Tes louanges, leurs loops et leurs effets" }).clicked() {
         app.core.project.settings.loops_open = !open;
+        app.page = Page::None;
     }
     c.0.max.x -= 12.0;
     for i in 0..2 {
@@ -340,6 +363,17 @@ fn board_head(app: &mut App, ui: &mut Ui, r: Rect) {
             && chip(ui, &mut c, &u, Tone::Quiet).on_hover_text("Ctrl + Z").clicked()
         {
             app.core.undo();
+        }
+    }
+    if !app.core.edit {
+        let n = app.core.order().len();
+        let t = if n == 0 { "Ordre du culte".to_owned() } else { format!("Ordre du culte · {n}") };
+        if chip(ui, &mut c, &t, Tone::Quiet).on_hover_text("Choisir les louanges de ce culte et passer de l'une à l'autre dans l'ordre").clicked() {
+            app.page = Page::Order;
+        }
+        if let Some(t) = app.core.next_song().map(|n| format!("Ensuite : {n}")) {
+            let w = text(ui, c.0, Align2::LEFT_CENTER, &t, body(T_SMALL), l.soft);
+            c.skip(vec2(w + 12.0, 0.0));
         }
     }
     let on = app.core.edit;

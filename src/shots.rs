@@ -136,8 +136,52 @@ impl Shots {
             Mouse(1100.0, 75.0, Some(false)),
             Wait(300),
             Shot("m-fiche-clavier"),
-            Press(Key::Escape),
+            Mouse(700.0, 700.0, Some(true)),
+            Mouse(700.0, 700.0, Some(false)),
+            Mouse(214.0, 418.0, Some(true)),
+            Mouse(214.0, 418.0, Some(false)),
+            Wait(300),
+            Shot("m2-arpege"),
+            Mouse(700.0, 700.0, Some(true)),
+            Mouse(700.0, 700.0, Some(false)),
             Wait(200),
+            Run(|a| {
+                let b = a.core.project.banks.iter().position(|b| b.presets.iter().flatten().count() > 3).unwrap_or(0);
+                a.core.bank = b;
+                a.core.recall(0);
+                a.core.set_words(WORDS.into(), 0);
+                let l: Vec<_> = (0..4).filter(|k| a.core.project.banks[b].presets[*k].is_some()).map(|k| (b, k)).collect();
+                a.core.set_order(&l);
+                a.core.toast = None;
+                a.page = crate::ui::louange::Page::Words { edit: false };
+            }),
+            Wait(300),
+            Shot("o-paroles"),
+            Run(|a| { a.core.set_words(WORDS.into(), 2); a.core.project.settings.words_size = 0.0; }),
+            Wait(300),
+            Shot("p-paroles-grand"),
+            Run(|a| a.core.project.settings.light = true),
+            Size(1120.0, 640.0),
+            Wait(500),
+            Shot("p2-paroles-petit"),
+            Run(|a| a.page = crate::ui::louange::Page::Words { edit: true }),
+            Wait(300),
+            Shot("q-paroles-ecrire"),
+            Run(|a| a.page = crate::ui::louange::Page::Order),
+            Wait(300),
+            Shot("r-ordre"),
+            Run(|a| { a.page = Default::default(); a.core.project.settings.loops_open = true; }),
+            Wait(300),
+            Shot("s-loops-ordre"),
+            Run(|a| { a.core.project.settings.loops_open = false; a.tab = crate::app::Tab::Instruments; }),
+            Wait(300),
+            Shot("t-mes-sons"),
+            Run(|a| a.tab = crate::app::Tab::Settings),
+            Wait(300),
+            Shot("u-reglages"),
+            Run(|a| a.buttons = true),
+            Wait(300),
+            Shot("u2-mon-clavier"),
         ] } else if pilot { vec![
             Size(1280.0, 720.0),
             Wait(700),
@@ -333,3 +377,5 @@ impl Shots {
         true
     }
 }
+
+const WORDS: &str = "Refrain :\nSol          Ré/Fa#\nMon âme chante ton nom\nMim          Do\nToi qui relèves les petits\nSol        Ré7      Sol\nToi qui fais lever le jour\n\nCouplet 1 :\n[Sol]Ma voix se lève avec le [Do]matin\n[Ré]Et mes mains s'ouvrent [Sol]vers toi\n[Mim]La nuit s'en va, je [Do]marche encore\n[Ré]Tu me tiens par la [Sol]main\n\nCouplet 2 :\n[Sol]Quand le chemin se fait [Do]long\n[Ré]Ta parole éclaire mes [Sol]pas\n[Mim]Je n'ai plus peur, je [Do]chante encore\n[Ré]Ta bonté ne finit [Sol]pas\n\nPont :\nDo Ré | Sol x2\n";

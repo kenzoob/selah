@@ -88,7 +88,7 @@ fn takes(app: &mut App, ui: &mut Ui, area: Rect) {
     }
     h.skip(vec2(18.0, 0.0));
     let secs = app.core.rec.as_ref().map_or(0.0, |r| r.seconds());
-    let w = text(ui, h.0, Align2::LEFT_CENTER, &clock(secs), digits(38.0), if on { l.accent } else { l.faint });
+    let w = text(ui, h.0, Align2::LEFT_CENTER, &clock(secs), digits(38.0), if on { l.tint } else { l.faint });
     h.skip(vec2(w + 24.0, 0.0));
     if !on {
         let r = h.0.shrink2(vec2(0.0, 18.0));

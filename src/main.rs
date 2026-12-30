@@ -13,6 +13,7 @@ mod input;
 mod jobs;
 mod luxe;
 mod midi;
+mod paroles;
 mod model;
 mod pad;
 mod recorder;

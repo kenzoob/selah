@@ -4,7 +4,7 @@
 use crate::audio_file::{Clip, Frame};
 use crate::fx::{Echo, Filter, Limiter, Reverb, Smooth, Tone};
 use crate::input::{Input, InputSet};
-use crate::model::{ClickOut, Insert, Meter, Quantize, Role, SHOTS, SRF, TRACKS};
+use crate::model::{Arp, ClickOut, Insert, Meter, Quantize, Role, SHOTS, SRF, TRACKS, Way};
 use crate::pad::{Drone, Pad};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -74,10 +74,28 @@ pub struct Keys {
     pub chord: Option<u8>,
     /// Toucher : 1 normal, moins = plus léger, plus = plus dur.
     pub touch: f32,
+    /// L'accord reste quand on lève les mains, jusqu'au suivant.
+    pub hold: bool,
+    pub arp: Arp,
+    /// Dernière touche que l'accord tenu et l'arpège concernent.
+    pub top: u8,
+    /// Amplitude de la molette de pitch, en demi-tons.
+    pub bend: f32,
+    /// Accordage, en centièmes de demi-ton.
+    pub tune: f32,
+}
+impl Keys {
+    /// Touches prises en charge par l'accord tenu ou l'arpège.
+    fn helped(&self) -> u128 {
+        if self.hold || self.arp.on { u128::MAX >> (127 - self.top.min(127)) } else { 0 }
+    }
+    fn vel(&self, v: u8) -> u8 {
+        if self.touch == 1.0 { v } else { ((v as f32 / 127.0).powf(self.touch) * 127.0).round().clamp(1.0, 127.0) as u8 }
+    }
 }
 impl Default for Keys {
     fn default() -> Self {
-        Self { shift: 0, chord: None, touch: 1.0 }
+        Self { shift: 0, chord: None, touch: 1.0, hold: false, arp: Arp::default(), top: 127, bend: 2.0, tune: 0.0 }
     }
 }
 
@@ -119,6 +137,8 @@ pub fn hush(vel: u8, soft: bool) -> u8 {
 pub trait Plug: Send {
     fn midi(&mut self, msg: [u8; 3]);
     fn transport(&mut self, bpm: f64, quarters: f64, sig: (i32, i32), playing: bool);
+    /// Amplitude de la molette de pitch en demi-tons, et accordage en centièmes.
+    fn tune(&mut self, _range: f32, _cents: f32) {}
     /// Traite `buf` sur place. Faux si le plugin n'était pas disponible : `buf` est intact.
     fn process(&mut self, buf: &mut [Frame]) -> bool;
 }
@@ -347,10 +367,45 @@ struct Rack {
     sent: [[u8; 3]; 128],
     /// Combien de touches tiennent chaque note : deux accords peuvent la partager.
     count: [u8; 128],
+    /// Note d'arpège en cours.
+    arp: u8,
+    /// Dernière position de la molette de pitch envoyée.
+    bent: i32,
     plug: Box<dyn Plug>,
 }
 
+/// Coups d'arpège dans un temps, par bloc de calcul : la note s'arrête un peu avant la suivante.
+const GATE: f64 = 0.82;
+
+/// L'arpège en cours.
+#[derive(Default)]
+struct Walk {
+    pos: usize,
+    step: i64,
+    /// Son propre temps, quand rien ne joue.
+    clock: f64,
+    /// Une première touche vient d'arriver.
+    fresh: bool,
+}
+
 impl Rack {
+    fn note(&mut self, chan: u8, n: u8, vel: u8) {
+        self.count[n as usize] = self.count[n as usize].saturating_add(1);
+        self.plug.midi([0x90 | chan, n, vel]);
+    }
+    fn quit(&mut self, chan: u8, n: u8, vel: u8) {
+        let c = &mut self.count[n as usize];
+        *c = c.saturating_sub(1);
+        if *c == 0 {
+            self.plug.midi([0x80 | chan, n, vel]);
+        }
+    }
+    fn end_arp(&mut self) {
+        let n = std::mem::replace(&mut self.arp, NONE);
+        if n != NONE {
+            self.quit(0, n, 64);
+        }
+    }
     fn lift(&mut self, chan: u8, key: u8, vel: u8) {
         let bit = 1u128 << key;
         if self.held & bit == 0 {
@@ -358,11 +413,7 @@ impl Rack {
         }
         self.held &= !bit;
         for n in self.sent[key as usize].into_iter().filter(|n| *n != NONE) {
-            let c = &mut self.count[n as usize];
-            *c = c.saturating_sub(1);
-            if *c == 0 {
-                self.plug.midi([0x80 | chan, n, vel]);
-            }
+            self.quit(chan, n, vel);
         }
     }
 }
@@ -398,6 +449,12 @@ pub struct Engine {
     pedal: bool,
     /// Touches enfoncées, celles que tient la pédale du milieu, et celles déjà lâchées qu'elle fait durer.
     down: u128,
+    /// Touches que l'accord tenu ou l'arpège font sonner, tenues ou non.
+    fed: u128,
+    vel: [u8; 128],
+    walk: Walk,
+    /// Molette de pitch : où elle est, et où en est le son qui la suit. −1 à 1.
+    pitch: (f32, f32),
     sost: u128,
     late: u128,
     pedals: u32,
@@ -480,6 +537,10 @@ impl Engine {
             keys: Keys::default(),
             pedal: false,
             down: 0,
+            fed: 0,
+            vel: [100; 128],
+            walk: Walk::default(),
+            pitch: (0.0, 0.0),
             sost: 0,
             late: 0,
             pedals: 0,
@@ -694,9 +755,10 @@ impl Engine {
                 self.reverb.clear();
                 self.echo.clear();
                 self.pedal = false;
-                (self.sost, self.late) = (0, 0);
+                (self.sost, self.late, self.fed) = (0, 0, 0);
                 for r in &mut self.rack {
                     r.held = 0;
+                    r.arp = NONE;
                     r.count = [0; 128];
                     r.plug.midi([0xB0, 64, 0]);
                     r.plug.midi([0xB0, 120, 0]);
@@ -755,8 +817,14 @@ impl Engine {
                     chord: n.with.chord,
                     sent: [[NONE; 3]; 128],
                     count: [0; 128],
+                    arp: NONE,
+                    bent: 0,
                     plug,
                 });
+                let (range, cents) = (self.keys.bend, self.keys.tune);
+                if let Some(r) = self.rack.last_mut().filter(|r| r.role == Role::Instrument) {
+                    r.plug.tune(range, cents);
+                }
                 if self.pedal && let Some(r) = self.rack.last_mut() {
                     r.plug.midi([0xB0, 64, 127]);
                 }
@@ -774,7 +842,7 @@ impl Engine {
                 }
             }
             Cmd::Use(u) => self.set_use(u),
-            Cmd::Keys(k) => self.keys = k,
+            Cmd::Keys(k) => self.set_keys(k),
             Cmd::Input(i) => {
                 if let Some(old) = std::mem::replace(&mut self.input, i) {
                     self.bin(Trash::Input(old));
@@ -987,7 +1055,7 @@ impl Engine {
         self.set_pad(s.pad);
         self.set_fx(s.filter, s.reverb, s.echo);
         self.click_on = s.click;
-        self.keys = s.keys;
+        self.set_keys(s.keys);
         for k in 0..self.rack.len() {
             let id = self.rack[k].id;
             let u = s.rack.iter().find(|u| u.slot == id).copied().unwrap_or(Use::new(id, false, 1.0));
@@ -1030,6 +1098,8 @@ impl Engine {
             self.command(c);
         }
         self.notes();
+        self.glide();
+        self.arpeggio();
 
         self.loops = [[0.0; 2]; BLOCK];
         self.fonds = [[0.0; 2]; BLOCK];
@@ -1198,6 +1268,116 @@ impl Engine {
         }
     }
 
+    /// Relâche ces touches chez tous les instruments.
+    fn lift_all(&mut self, mut keys: u128) {
+        while keys != 0 {
+            let key = keys.trailing_zeros() as u8;
+            keys &= keys - 1;
+            self.rack.iter_mut().for_each(|r| r.lift(0, key, 64));
+        }
+    }
+
+    fn set_keys(&mut self, k: Keys) {
+        let old = std::mem::replace(&mut self.keys, k);
+        if (old.bend, old.tune) != (k.bend, k.tune) {
+            for r in self.rack.iter_mut().filter(|r| r.role == Role::Instrument) {
+                r.plug.tune(k.bend, k.tune);
+            }
+        }
+        if (old.hold, old.arp.on, old.top) == (k.hold, k.arp.on, k.top) {
+            return;
+        }
+        // Ce que plus aucun doigt ne tient s'arrête ; ce qui est encore sous les doigts continue.
+        self.lift_all(self.fed & !self.down);
+        self.fed = self.down & k.helped();
+        if k.arp.on && !old.arp.on {
+            self.lift_all(self.fed);
+            self.walk = Walk { fresh: true, ..Walk::default() };
+        }
+        if !k.arp.on {
+            self.rack.iter_mut().for_each(Rack::end_arp);
+        }
+    }
+
+    /// Le son rejoint la molette en quelques millièmes de seconde : ses 128 crans ne s'entendent pas.
+    fn glide(&mut self) {
+        let (to, at) = &mut self.pitch;
+        *at = if (*to - *at).abs() < 2e-3 { *to } else { *at + (*to - *at) * 0.4 };
+        let v = (*at * 8192.0).round().clamp(-8192.0, 8191.0) as i32;
+        for r in self.rack.iter_mut().filter(|r| r.role == Role::Instrument && r.bent != v && (r.on || r.held != 0)) {
+            r.bent = v;
+            r.plug.midi([0xE0, ((v + 8192) & 127) as u8, ((v + 8192) >> 7) as u8]);
+        }
+    }
+
+    /// Égrène l'accord tenu : sur le tempo de la musique si elle joue, sinon dès la première touche.
+    fn arpeggio(&mut self) {
+        let k = self.keys;
+        if !k.arp.on {
+            return;
+        }
+        if self.fed == 0 {
+            self.rack.iter_mut().for_each(Rack::end_arp);
+            return;
+        }
+        let fresh = std::mem::take(&mut self.walk.fresh);
+        if fresh {
+            (self.walk.clock, self.walk.pos) = (0.0, 0);
+        }
+        let t = if self.playing { self.beat } else { self.walk.clock } * k.arp.rate.clamp(1, 8) as f64;
+        self.walk.clock += self.inc() * BLOCK as f64;
+        let (step, part) = (t.floor() as i64, t.rem_euclid(1.0));
+        // Un doigt un peu en retard sur le temps sonne tout de suite ; sinon on attend le coup suivant.
+        if if fresh { part < 0.35 } else { step != self.walk.step } {
+            self.walk.step = step;
+            self.rack.iter_mut().for_each(Rack::end_arp);
+            let mut list = [(NONE, 0u8); 64];
+            let mut n = 0;
+            let mut left = self.fed;
+            while left != 0 {
+                let key = left.trailing_zeros() as u8;
+                left &= left - 1;
+                for x in notes_for(key, k.shift, k.chord) {
+                    for o in 0..k.arp.octaves.clamp(1, 3) {
+                        let x = x as u32 + 12 * o as u32;
+                        if x < 128 && n < list.len() && !list[..n].iter().any(|l| l.0 as u32 == x) {
+                            list[n] = (x as u8, key);
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            if n == 0 {
+                return;
+            }
+            list[..n].sort_unstable();
+            let pos = self.walk.pos;
+            self.walk.pos = pos.wrapping_add(1);
+            let i = match k.arp.way {
+                Way::Up => pos % n,
+                Way::Down => n - 1 - pos % n,
+                Way::Both => {
+                    let turn = (2 * n).saturating_sub(2).max(1);
+                    let i = pos % turn;
+                    if i < n { i } else { turn - i }
+                }
+            };
+            let (x, key) = list[i];
+            let vel = k.vel(self.vel[key as usize]);
+            for r in self.rack.iter_mut().filter(|r| r.role == Role::Instrument && r.on && (r.low..=r.high).contains(&key)) {
+                let x = x as i32 + r.shift;
+                if (0..128).contains(&x) {
+                    r.arp = x as u8;
+                    r.note(0, x as u8, vel);
+                }
+            }
+        } else if fresh {
+            self.walk.step = step;
+        } else if part > GATE {
+            self.rack.iter_mut().for_each(Rack::end_arp);
+        }
+    }
+
     fn notes(&mut self) {
         let mut seen = 0;
         while let Ok(m) = self.midi.pop() {
@@ -1208,13 +1388,38 @@ impl Engine {
                 self.pedals = self.pedals & !127 | m[2] as u32;
             }
             let hit = 1u128 << (m[1] & 127);
+            let helped = self.keys.helped();
             match kind {
                 0x90 if m[2] > 0 => {
+                    // Le nouvel accord remplace celui qui était tenu.
+                    if self.keys.hold && hit & helped != 0 && self.down & helped == 0 {
+                        self.lift_all(self.fed);
+                        self.walk.fresh |= self.keys.arp.on && !self.playing;
+                        self.walk.pos = 0;
+                        self.fed = 0;
+                    }
                     self.down |= hit;
                     self.late &= !hit;
+                    if hit & helped != 0 {
+                        self.walk.fresh |= self.fed == 0;
+                        self.fed |= hit;
+                        self.vel[(m[1] & 127) as usize] = m[2];
+                        if self.keys.arp.on {
+                            continue;
+                        }
+                    }
                 }
                 0x80 | 0x90 => {
                     self.down &= !hit;
+                    if self.fed & hit != 0 {
+                        if self.keys.hold {
+                            continue;
+                        }
+                        self.fed &= !hit;
+                        if self.keys.arp.on {
+                            continue;
+                        }
+                    }
                     // Prise par la pédale du milieu : elle sonnera jusqu'à ce que la pédale remonte.
                     if self.sost & hit != 0 {
                         self.late |= hit;
@@ -1239,6 +1444,10 @@ impl Engine {
                     self.pedals = self.pedals & !128 | (on as u32) << 7;
                     continue;
                 }
+                0xE0 => {
+                    self.pitch.0 = ((m[1] as i32 | (m[2] as i32) << 7) - 8192) as f32 / 8192.0;
+                    continue;
+                }
                 0xB0 if m[1] == 67 => self.pedals = self.pedals & !256 | ((m[2] >= 64) as u32) << 8,
                 _ => {}
             }
@@ -1253,17 +1462,15 @@ impl Engine {
                             r.held |= bit;
                             let set = notes_for(key, keys.shift + r.shift, keys.chord.filter(|_| r.chord));
                             r.sent[key as usize] = set;
-                            let vel = if keys.touch == 1.0 { m[2] } else { ((m[2] as f32 / 127.0).powf(keys.touch) * 127.0).round().clamp(1.0, 127.0) as u8 };
                             for n in set.into_iter().filter(|n| *n != NONE) {
-                                r.count[n as usize] = r.count[n as usize].saturating_add(1);
-                                r.plug.midi([m[0], n, vel]);
+                                r.note(m[0] & 15, n, keys.vel(m[2]));
                             }
                         }
                     }
                     // La fin d'une note arrive toujours, même si le son a changé entre-temps.
                     0x80 | 0x90 => r.lift(m[0] & 15, key, m[2]),
                     0xB0 if matches!(m[1], 64 | 67) && m[2] < 64 => r.plug.midi(m),
-                    0xA0 | 0xB0 | 0xD0 | 0xE0 => {
+                    0xA0 | 0xB0 | 0xD0 => {
                         if r.on || r.held != 0 {
                             r.plug.midi(m);
                         }
@@ -1626,6 +1833,94 @@ mod tests {
         run(&mut e, 200);
         let off: Vec<_> = log.lock().unwrap().iter().filter(|m| m[0] == 0x80).map(|m| m[1]).collect();
         assert_eq!(off, vec![60]);
+    }
+
+    /// Notes parties et notes encore en l'air.
+    fn tally(log: &Arc<Mutex<Vec<[u8; 3]>>>) -> (Vec<u8>, i32) {
+        let l = log.lock().unwrap();
+        let on: Vec<u8> = l.iter().filter(|m| m[0] == 0x90).map(|m| m[1]).collect();
+        let left = on.len() as i32 - l.iter().filter(|m| m[0] == 0x80).count() as i32;
+        (on, left)
+    }
+
+    #[test]
+    fn l_accord_tenu_dure_jusqu_au_suivant() {
+        let (mut e, mut l, log) = plugged(true);
+        let on = Keys { hold: true, ..Keys::default() };
+        l.cmds.push(Cmd::Keys(on)).ok().unwrap();
+        for m in [[0x90, 60, 90], [0x90, 64, 90], [0x80, 60, 0], [0x80, 64, 0]] {
+            l.midi.push(m).unwrap();
+        }
+        run(&mut e, 4800);
+        assert_eq!(tally(&log), (vec![60, 64], 2));
+        l.midi.push([0x90, 65, 90]).unwrap();
+        l.midi.push([0x90, 69, 90]).unwrap();
+        run(&mut e, 4800);
+        assert_eq!(tally(&log), (vec![60, 64, 65, 69], 2));
+        // On coupe pendant qu'un doigt est encore là : seule sa note reste.
+        l.midi.push([0x80, 65, 0]).unwrap();
+        l.cmds.push(Cmd::Keys(Keys::default())).ok().unwrap();
+        run(&mut e, 200);
+        run(&mut e, 200);
+        l.midi.push([0x80, 69, 0]).unwrap();
+        run(&mut e, 200);
+        assert_eq!(tally(&log).1, 0);
+        // En split, la main droite reste libre.
+        l.cmds.push(Cmd::Keys(Keys { top: 59, ..on })).ok().unwrap();
+        for m in [[0x90, 48, 90], [0x90, 72, 90], [0x80, 48, 0], [0x80, 72, 0]] {
+            l.midi.push(m).unwrap();
+        }
+        run(&mut e, 200);
+        assert_eq!(tally(&log).1, 1);
+        assert_eq!(log.lock().unwrap().last(), Some(&[0x80, 72, 0]));
+    }
+
+    #[test]
+    fn l_arpege_suit_le_tempo_et_ne_laisse_rien() {
+        for (way, want) in [(Way::Up, [60, 64, 67, 60]), (Way::Down, [67, 64, 60, 67]), (Way::Both, [60, 64, 67, 64])] {
+            let (mut e, mut l, log) = plugged(true);
+            let k = Keys { arp: Arp { on: true, way, rate: 2, octaves: 1 }, ..Keys::default() };
+            l.cmds.push(Cmd::Keys(k)).ok().unwrap();
+            for n in [64, 60, 67] {
+                l.midi.push([0x90, n, 90]).unwrap();
+            }
+            let half = (48_000.0 * 60.0 / e.bpm / 2.0) as usize;
+            // Quatre coups : la première note part tout de suite, jamais deux à la fois.
+            run(&mut e, half * 4 - 1000);
+            let (on, left) = tally(&log);
+            assert_eq!(on, want, "{way:?}");
+            assert!((0..=1).contains(&left));
+            // Transposer en route, puis lever les mains : tout s'arrête.
+            l.cmds.push(Cmd::Keys(Keys { shift: 2, ..k })).ok().unwrap();
+            run(&mut e, half);
+            for n in [60, 64, 67] {
+                l.midi.push([0x80, n, 0]).unwrap();
+            }
+            run(&mut e, half);
+            assert_eq!(tally(&log).1, 0);
+            let n = tally(&log).0.len();
+            run(&mut e, half * 3);
+            assert_eq!(tally(&log).0.len(), n);
+            // Couper l'arpège doigts posés, puis les lever.
+            l.midi.push([0x90, 60, 90]).unwrap();
+            run(&mut e, half / 2);
+            l.cmds.push(Cmd::Keys(Keys::default())).ok().unwrap();
+            l.midi.push([0x80, 60, 0]).unwrap();
+            run(&mut e, half);
+            assert_eq!(tally(&log).1, 0);
+        }
+    }
+
+    #[test]
+    fn la_molette_glisse_sans_marche_et_revient_juste() {
+        let (mut e, mut l, log) = plugged(true);
+        l.midi.push([0xE0, 127, 127]).unwrap();
+        run(&mut e, 4800);
+        l.midi.push([0xE0, 0, 64]).unwrap();
+        run(&mut e, 4800);
+        let v: Vec<i32> = log.lock().unwrap().iter().map(|m| m[1] as i32 | (m[2] as i32) << 7).collect();
+        assert_eq!((v.iter().max(), v.last()), (Some(&16383), Some(&8192)));
+        assert!(v.len() > 10 && v.windows(2).all(|w| (w[0] - w[1]).abs() < 3400));
     }
 
     #[test]

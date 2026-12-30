@@ -11,6 +11,8 @@ use std::time::Duration;
 
 /// Une hauteur de ligne pour tout le panneau : les trois colonnes s'alignent.
 const ROW: f32 = 28.0;
+/// Les amplitudes de pitch qu'on trouve sur les claviers.
+pub const BENDS: [u8; 7] = [1, 2, 3, 4, 5, 7, 12];
 const STEP: f32 = 34.0;
 pub const TALL: f32 = STEP * 3.0 + ROW + 24.0;
 
@@ -55,7 +57,7 @@ fn counter(ui: &mut Ui, r: Rect, name: &str, value: &str, lit: bool) -> Option<i
     if button(ui, c.right(34.0), "+", Tone::Plain).clicked() {
         out = Some(1);
     }
-    text(ui, c.right(44.0), Align2::CENTER_CENTER, value, digits(20.0), if lit { l.accent } else { l.text });
+    text(ui, c.right(44.0), Align2::CENTER_CENTER, value, digits(20.0), if lit { l.tint } else { l.text });
     if button(ui, c.right(34.0), "−", Tone::Plain).clicked() {
         out = Some(-1);
     }
@@ -101,8 +103,54 @@ fn how(app: &mut App, ui: &mut Ui, r: Rect) {
         app.core.octave(d);
     }
     let key = NOTES[app.core.live.key as usize];
-    tick(ui, row(3), &format!("Accords à un doigt, en {key}"), &mut app.core.live.chords)
-        .on_hover_text("Une seule touche joue l'accord entier, juste dans la tonalité. En split, seulement à la main gauche.");
+    let live = &mut app.core.live;
+    let tone = |on| if on { Tone::Lit } else { Tone::Plain };
+    if button(ui, grid(row(3), 3, 1, 6.0, 0), "Accords", tone(live.chords))
+        .on_hover_text(format!("Une seule touche joue l'accord entier, juste en {key}. En split, seulement à la main gauche."))
+        .clicked()
+    {
+        live.chords = !live.chords;
+    }
+    if button(ui, grid(row(3), 3, 1, 6.0, 1), "Tenir", tone(live.hold))
+        .on_hover_text("L'accord continue quand tu lèves les mains, jusqu'au suivant. En split, seulement à la main gauche.")
+        .clicked()
+    {
+        live.hold = !live.hold;
+    }
+    let was = live.arp.on;
+    let arp = button(ui, grid(row(3), 3, 1, 6.0, 2), "Arpège", tone(was))
+        .on_hover_text("Les notes de l'accord sortent une par une, sur le tempo. En split, seulement à la main gauche.");
+    if arp.clicked() {
+        live.arp.on = !was;
+    }
+    // L'allumer montre ses réglages ; ils se referment d'un clic ailleurs.
+    let id = Id::new("arpege");
+    if arp.clicked() && !was {
+        Popup::open_id(ui.ctx(), id);
+    }
+    Popup::from_response(&arp).id(id).open_memory(None).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_width(230.0);
+        ui.spacing_mut().button_padding = vec2(9.0, 5.0);
+        let a = &mut live.arp;
+        ui.label("Sens");
+        ui.horizontal(|ui| {
+            for (w, t) in [(Way::Up, "Monte"), (Way::Down, "Descend"), (Way::Both, "Monte et descend")] {
+                ui.selectable_value(&mut a.way, w, t);
+            }
+        });
+        ui.label("Notes par temps");
+        ui.horizontal(|ui| {
+            for n in [1, 2, 3, 4, 6] {
+                ui.selectable_value(&mut a.rate, n, n.to_string());
+            }
+        });
+        ui.label("Octaves");
+        ui.horizontal(|ui| {
+            for n in [1, 2, 3] {
+                ui.selectable_value(&mut a.octaves, n, n.to_string());
+            }
+        });
+    });
 }
 
 /// Les quatre réglages que portent les molettes de la plupart des claviers.
@@ -249,7 +297,7 @@ pub fn badge(app: &mut App, ui: &mut Ui, c: &mut Cut) {
         if on {
             c.0.max.x -= 10.0;
             let w = width(ui, name, T_SMALL);
-            text(ui, c.right(w + 2.0), Align2::RIGHT_CENTER, name, body(T_SMALL), l.accent);
+            text(ui, c.right(w + 2.0), Align2::RIGHT_CENTER, name, body(T_SMALL), l.tint);
         }
     }
     c.0.max.x -= 14.0;
@@ -297,6 +345,30 @@ pub fn badge(app: &mut App, ui: &mut Ui, c: &mut Cut) {
         if ui.checkbox(&mut flip, "Ma pédale marche à l'envers").changed() {
             app.core.remember(&port, |k| k.flip = flip);
         }
+        ui.separator();
+        ui.label("Amplitude du pitch, en demi-tons");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding = vec2(8.0, 5.0);
+            for n in BENDS {
+                ui.selectable_value(&mut app.core.project.settings.bend, n, n.to_string());
+            }
+        });
+        let on = app.core.midi.learning() == Some(Act::Pitch);
+        let bound = app.core.bind_of(Act::Pitch).map(|b| b.label());
+        let t = match (&bound, on) {
+            (_, true) => "Tourne la molette qui fera le pitch…".to_owned(),
+            (Some(b), _) => format!("Pitch aussi sur {b}"),
+            _ => "Mettre le pitch sur une autre molette".into(),
+        };
+        ui.horizontal(|ui| {
+            if ui.selectable_label(on || bound.is_some(), t).on_hover_text("La molette de pitch de ton clavier marche déjà. Ici, tu peux en choisir une autre, ou un bouton rotatif.").clicked() {
+                app.core.midi.learn((!on).then_some(Act::Pitch));
+            }
+            if bound.is_some() && ui.button("×").on_hover_text("Oublier cette molette").clicked() {
+                app.core.unbind(Act::Pitch);
+            }
+        });
+        ui.separator();
         if ui.button("Choisir ce que font ses boutons").clicked() {
             app.tab = Tab::Settings;
             app.buttons = true;

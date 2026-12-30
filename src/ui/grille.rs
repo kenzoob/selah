@@ -3,7 +3,7 @@
 use super::style::*;
 use super::style::text;
 use crate::app::App;
-use crate::rhythm::{Line, Rhythm, VOICES};
+use crate::rhythm::{Line, VOICES};
 use eframe::egui::*;
 
 #[derive(Default)]

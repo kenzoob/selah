@@ -143,11 +143,22 @@ impl Tone {
 
 const LINES: usize = 8;
 
+/// Taille des lignes de retard : une puissance de deux, pour tourner sans division.
+const RING: usize = 8192;
+const LENS: [f32; LINES] = [1687.0, 2053.0, 2389.0, 2711.0, 3067.0, 3433.0, 3823.0, 4217.0];
+/// Durée de la queue, en secondes.
+const TAIL: f32 = 3.4;
+
 /// Grande salle : huit lignes à retard croisées.
 pub struct Reverb {
-    lines: [Vec<f32>; LINES],
-    pos: [usize; LINES],
+    /// Les huit lignes, entrelacées : une écriture ou presque par échantillon.
+    lines: Vec<[f32; LINES]>,
+    at: usize,
     low: [f32; LINES],
+    gain: [f32; LINES],
+    /// Deux ondes lentes : les retards bougent à peine, la queue ne sonne plus métallique.
+    lfo: [[f32; 2]; 2],
+    turn: [[f32; 2]; 2],
     pre: Vec<[f32; 2]>,
     pre_pos: usize,
     diff: [Vec<f32>; 4],
@@ -156,11 +167,16 @@ pub struct Reverb {
 }
 impl Reverb {
     pub fn new() -> Self {
-        let len = [1687, 2053, 2389, 2711, 3067, 3433, 3823, 4217];
         Self {
-            lines: len.map(|l| vec![0.0; l]),
-            pos: [0; LINES],
+            lines: vec![[0.0; LINES]; RING],
+            at: 0,
             low: [0.0; LINES],
+            gain: LENS.map(|l| 10f32.powf(-3.0 * l / (TAIL * SRF as f32))),
+            lfo: [[1.0, 0.0]; 2],
+            turn: [0.31f32, 0.47].map(|hz| {
+                let (s, c) = (std::f32::consts::TAU * hz / SRF as f32).sin_cos();
+                [c, s]
+            }),
             pre: vec![[0.0; 2]; (0.028 * SRF) as usize],
             pre_pos: 0,
             diff: [211, 317, 263, 389].map(|l| vec![0.0; l]),
@@ -169,16 +185,22 @@ impl Reverb {
         }
     }
     pub fn clear(&mut self) {
-        self.lines.iter_mut().chain(self.diff.iter_mut()).for_each(|l| l.fill(0.0));
+        self.lines.fill([0.0; LINES]);
+        self.diff.iter_mut().for_each(|l| l.fill(0.0));
         self.pre.fill([0.0; 2]);
         self.low = [0.0; LINES];
     }
     /// `inp` : ce qui est envoyé. Ajoute la réverbération seule dans `out`.
     pub fn run(&mut self, inp: &[[f32; 2]], out: &mut [[f32; 2]]) {
+        // Une onde qui tourne perd un peu de sa taille à chaque arrondi : on la refait.
+        for w in &mut self.lfo {
+            let n = 1.0 / w[0].hypot(w[1]);
+            *w = w.map(|x| x * n);
+        }
         for (i, o) in inp.iter().zip(out) {
             let mut x = self.pre[self.pre_pos];
             self.pre[self.pre_pos] = *i;
-            self.pre_pos = (self.pre_pos + 1) % self.pre.len();
+            self.pre_pos = next(self.pre_pos, self.pre.len());
             for c in 0..2 {
                 // Pas de grave dans la réverbération : le mix reste propre.
                 self.hp[c] += 0.022 * (x[c] - self.hp[c]);
@@ -189,27 +211,42 @@ impl Reverb {
                     let v = x[c] - 0.6 * z;
                     self.diff[d][p] = v;
                     x[c] = z + 0.6 * v;
-                    self.diff_pos[d] = (p + 1) % self.diff[d].len();
+                    self.diff_pos[d] = next(p, self.diff[d].len());
                 }
             }
+            for (w, t) in self.lfo.iter_mut().zip(&self.turn) {
+                *w = [w[0] * t[0] - w[1] * t[1], w[1] * t[0] + w[0] * t[1]];
+            }
+            let [[a, b], [c, d]] = self.lfo;
+            let sway = [a, c, -b, d, b, -c, -a, -d];
             let mut v = [0f32; LINES];
             for k in 0..LINES {
-                let y = self.lines[k][self.pos[k]];
-                self.low[k] += 0.42 * (y - self.low[k]);
-                // Environ 2,8 s de queue, plus courte dans l'aigu.
-                let g = 10f32.powf(-3.0 * self.lines[k].len() as f32 / (2.8 * SRF as f32));
-                v[k] = self.low[k] * g;
+                // Sept échantillons de part et d'autre : on ne l'entend pas comme un vibrato.
+                let back = LENS[k] + 7.0 * sway[k];
+                let whole = back as usize;
+                let part = back - whole as f32;
+                let p = self.at.wrapping_sub(whole);
+                let y = self.lines[p & (RING - 1)][k] * (1.0 - part) + self.lines[p.wrapping_sub(1) & (RING - 1)][k] * part;
+                self.low[k] += 0.6 * (y - self.low[k]);
+                v[k] = self.low[k] * self.gain[k];
             }
-            o[0] += (v[0] - v[2] + v[4] - v[6]) * 0.55;
-            o[1] += (v[1] - v[3] + v[5] - v[7]) * 0.55;
+            o[0] += (v[0] - v[2] + v[4] - v[6]) * WET;
+            o[1] += (v[1] - v[3] + v[5] - v[7]) * WET;
             let s = v.iter().sum::<f32>() * (2.0 / LINES as f32);
+            let line = &mut self.lines[self.at];
             for k in 0..LINES {
                 let w = v[k] - s + x[k % 2] * 0.35;
-                self.lines[k][self.pos[k]] = if w.abs() < 1e-15 { 0.0 } else { w };
-                self.pos[k] = (self.pos[k] + 1) % self.lines[k].len();
+                line[k] = if w.abs() < 1e-15 { 0.0 } else { w };
             }
+            self.at = (self.at + 1) & (RING - 1);
         }
     }
+}
+/// Même volume que l'ancienne réverbération pour le même réglage.
+const WET: f32 = 0.44;
+#[inline]
+fn next(p: usize, len: usize) -> usize {
+    if p + 1 == len { 0 } else { p + 1 }
 }
 
 /// Écho gauche-droite à la croche pointée.
@@ -327,6 +364,26 @@ mod tests {
         let mut b = src.clone();
         l.run(&mut b);
         assert!((LOOK..4800).all(|i| (b[i][0] - src[i - LOOK + 1][0]).abs() < 1e-5));
+    }
+
+    #[test]
+    #[ignore = "mesure, à lire"]
+    fn mesure_reverberation() {
+        let mut r = Reverb::new();
+        let mut n = 1u32;
+        let mut inp = vec![[0f32; 2]; 48_000 * 5];
+        for x in &mut inp[..24_000] {
+            *x = [0; 2].map(|_| {
+                n = n.wrapping_mul(1664525).wrapping_add(1013904223);
+                n as f32 / u32::MAX as f32 - 0.5
+            });
+        }
+        let mut out = vec![[0f32; 2]; inp.len()];
+        let t = std::time::Instant::now();
+        r.run(&inp, &mut out);
+        let t = t.elapsed();
+        let db = |a: usize| 10.0 * (out[a..a + 4800].iter().map(|x| x[0] * x[0] + x[1] * x[1]).sum::<f32>() / 9600.0).log10();
+        println!("plein {:.1} dB, 0,5 s {:.1}, 1 s {:.1}, 2 s {:.1}, 3 s {:.1} ; {:.1} ms par seconde", db(19_200), db(48_000), db(72_000), db(120_000), db(168_000), t.as_secs_f32() * 200.0);
     }
 
     #[test]

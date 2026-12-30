@@ -255,7 +255,7 @@ pub fn show(app: &mut App, ctx: &Context) {
                 let line = if on { l.accent } else if resp.hovered() { l.soft } else { l.line };
                 ui.painter().rect(cell, SMALL, l.bg, Stroke::new(if on { 2.0 } else { 1.0 }, line), StrokeKind::Inside);
                 let mut k = Cut(cell.shrink2(vec2(9.0, 0.0)));
-                text(ui, k.left(17.0), Align2::LEFT_CENTER, &(i + 1).to_string(), digits(21.0), if on { l.accent } else { l.soft });
+                text(ui, k.left(17.0), Align2::LEFT_CENTER, &(i + 1).to_string(), digits(21.0), if on { l.tint } else { l.soft });
                 let name = now(app, Place::Voice(i)).and_then(|id| app.core.project.patch(id)).map(|p| p.name.clone());
                 text(ui, k.0, Align2::LEFT_CENTER, name.as_deref().unwrap_or("vide"), body(T_SMALL), if name.is_some() { l.text } else { l.faint });
                 if resp.clicked() && !on {

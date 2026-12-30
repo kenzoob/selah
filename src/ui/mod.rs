@@ -2,6 +2,7 @@ pub mod choix;
 pub mod grille;
 pub mod instruments;
 pub mod jeu;
+pub mod louange;
 pub mod picker;
 pub mod play;
 pub mod record;
