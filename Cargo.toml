@@ -1,6 +1,6 @@
 [package]
 name = "selah"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 description = "Jouer en direct à l'église : loops, nappes, effets, VST et presets au clavier"
 license = "MIT"

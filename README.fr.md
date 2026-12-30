@@ -29,19 +29,19 @@ Je voulais un truc simple pour jouer à l'église, sur mon PC.
 
 ## Installer sur Windows
 
-Prends `Selah-Setup-1.1.0.exe` dans la [dernière version](https://github.com/kenzoob/selah/releases/latest)
-et double-clique dessus. Tu choisis si tu veux les grands sons (467 Mo à télécharger), les raccourcis,
+Prends `Selah-Setup-1.2.0.exe` dans la [dernière version](https://github.com/kenzoob/selah/releases/latest)
+et double-clique dessus. Tu choisis si tu veux les grands sons (860 Mo à télécharger), les raccourcis,
 et le dossier. Pas besoin d'être administrateur.
 
 - Si la connexion coupe, le téléchargement reprend là où il s'est arrêté.
-- Pas d'internet sur le PC ? Mets `Selah-1.1.0-banques.zip` à côté du setup, sur une clé USB par exemple. Il s'en sert au lieu de télécharger.
-- Pour mettre à jour, lance le nouveau setup. Les sons déjà là ne sont pas retéléchargés.
+- Pas d'internet sur le PC ? Mets [`Selah-1.1.0-banques.zip`](https://github.com/kenzoob/selah/releases/download/v1.1.0/Selah-1.1.0-banques.zip) et [`Selah-1.2.0-banques.zip`](https://github.com/kenzoob/selah/releases/download/v1.2.0/Selah-1.2.0-banques.zip) à côté du setup, sur une clé USB par exemple. Il s'en sert au lieu de télécharger.
+- Pour mettre à jour, lance le nouveau setup. Il ne télécharge que les sons qui te manquent (393 Mo si tu as déjà ceux de la 1.1.0).
 - Pour enlever Selah : Paramètres de Windows > Applications. Les fichiers que tu as ajoutés restent.
 
 Le setup n'est pas signé, donc Windows peut afficher un avertissement bleu : « Informations complémentaires », puis « Exécuter quand même ».
 
 Sans les grands sons, Selah marche quand même, avec des sons plus légers. Si tu préfères te passer du
-setup, décompresse `Selah-1.1.0-windows.zip` et `Selah-1.1.0-banques.zip` dans le même dossier et lance `Selah.exe`.
+setup, décompresse `Selah-1.2.0-windows.zip` et les deux zips de banques dans le même dossier et lance `Selah.exe`.
 
 Tes louanges et tes réglages sont dans `Documents\Selah`. Le mode d'emploi est
 dans [docs](docs/mode-d-emploi.pdf).

@@ -121,10 +121,9 @@ impl Fenetre {
         f
     }
     fn mesurer(&mut self) {
-        let s = pose::sons();
         self.maj = self.choix.dossier.join("Selah.exe").exists();
-        self.presents = s.presents(&self.choix.dossier);
-        self.prendre = s.reste_a_prendre(&self.choix.dossier);
+        self.presents = pose::manquants(&self.choix.dossier).is_empty();
+        self.prendre = pose::a_prendre(&self.choix.dossier);
         self.place = pose::place(&self.choix);
     }
     fn partir(&mut self, ctx: &Context) {
@@ -165,7 +164,7 @@ impl Fenetre {
         sous(ui, match (self.presents, self.prendre) {
             (true, _) => t("Déjà installés.", "Already installed.").into(),
             (_, 0) => t("Trouvés à côté de ce fichier : rien à télécharger.", "Found next to this file: nothing to download.").into(),
-            (_, n) => format!("{}\n{} {}", t("Pianos, cordes, cuivres, saxophones, nappes.", "Pianos, strings, brass, saxophones, pads."), mo(n), t("à télécharger. Sans eux, des sons plus légers.", "to download. Lighter sounds without them.")),
+            (_, n) => format!("{}\n{} {}", t("Pianos, cordes, cuivres, nappes, guitares, percussions.", "Pianos, strings, brass, pads, guitars, percussion."), mo(n), t("à télécharger. Sans eux, des sons plus légers.", "to download. Lighter sounds without them.")),
         });
         ui.add_space(GAP);
         ui.checkbox(&mut self.choix.bureau, t("Un raccourci sur le Bureau", "A shortcut on the Desktop"));
@@ -214,7 +213,7 @@ impl Fenetre {
             s += &if min < 1.0 { t(", moins d'une minute", ", less than a minute").to_owned() } else { format!(", {} {min:.0} min", t("encore", "about")) };
         }
         ui.label(RichText::new(s).size(T_SMALL).color(l.soft));
-        if e.total == pose::sons().taille {
+        if e.texte == pose::telechargement() {
             ui.add_space(GAP);
             ui.label(RichText::new(t("Si la connexion coupe, ça reprend là où ça s'est arrêté.", "If the connection drops, it picks up where it stopped.")).size(T_SMALL).color(l.soft));
         }

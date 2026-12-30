@@ -30,19 +30,19 @@ The interface is in French.
 
 ## Install on Windows
 
-Get `Selah-Setup-1.1.0.exe` from the [latest release](https://github.com/kenzoob/selah/releases/latest)
-and double-click it. It asks whether you want the big sounds (467 MB to download), the shortcuts,
+Get `Selah-Setup-1.2.0.exe` from the [latest release](https://github.com/kenzoob/selah/releases/latest)
+and double-click it. It asks whether you want the big sounds (860 MB to download), the shortcuts,
 and where to put Selah. No administrator rights needed.
 
 - If the connection drops, the download picks up where it stopped.
-- No internet on that PC? Put `Selah-1.1.0-banques.zip` next to the setup, on a USB stick for instance. It will use it instead of downloading.
-- To update, run the newer setup. Sounds you already have are not downloaded again.
+- No internet on that PC? Put [`Selah-1.1.0-banques.zip`](https://github.com/kenzoob/selah/releases/download/v1.1.0/Selah-1.1.0-banques.zip) and [`Selah-1.2.0-banques.zip`](https://github.com/kenzoob/selah/releases/download/v1.2.0/Selah-1.2.0-banques.zip) next to the setup, on a USB stick for instance. It will use them instead of downloading.
+- To update, run the newer setup. It only downloads the sounds you are missing (393 MB if you already have the ones from 1.1.0).
 - To remove Selah, use Windows Settings > Apps. Files you added yourself stay.
 
 The setup is not signed, so Windows may show a blue warning: "More info", then "Run anyway".
 
 Without the big sounds, Selah still runs with lighter built-in ones. If you'd rather not use the
-setup, unzip `Selah-1.1.0-windows.zip` and `Selah-1.1.0-banques.zip` in the same folder and start `Selah.exe`.
+setup, unzip `Selah-1.2.0-windows.zip` and both bank zips in the same folder and start `Selah.exe`.
 
 Your songs and settings are kept in `Documents\Selah`. The user guide (French)
 is in [docs](docs/mode-d-emploi.pdf).

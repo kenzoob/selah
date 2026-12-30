@@ -15,3 +15,19 @@ https://github.com/kenzoob/selah/releases/download/v1.1.0/Selah-1.1.0-banques.zi
 17143500 Banques/saxophones.sf2
 48312970 Banques/synthes.sf2
 1888 Banques/SOUNDS.md
+https://github.com/kenzoob/selah/releases/download/v1.2.0/Selah-1.2.0-banques.zip
+392550201 80662825b62f2456fb763ab8b38c3da5f9e16a688344992368b2f6134d1598d5
+20740448 Banques/basses.sf2
+32684082 Banques/guitares.sf2
+179765396 Banques/headroom.sf2
+105994480 Banques/lames.sf2
+27173072 Banques/nappe-etoiles.sf2
+27173076 Banques/nappe-juno.sf2
+27173072 Banques/nappe-louange.sf2
+27173074 Banques/nappe-orchestre.sf2
+27173072 Banques/nappe-voix.sf2
+21876894 Banques/orgues.sf2
+40333968 Banques/synthes-80.sf2
+11853208 Banques/tambours.sf2
+9007832 Banques/vents-doux.sf2
+4014 Banques/SOUNDS.md

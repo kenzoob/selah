@@ -101,36 +101,53 @@ fn connu(id: &GUID) -> PathBuf {
     }
 }
 
-/// Les grands sons : trop lourds pour ce fichier, ils viennent de GitHub ou d'un zip posé à côté.
+/// Un paquet de grands sons : trop lourd pour ce fichier, il vient de GitHub ou d'un zip posé à côté.
 pub struct Sons {
-    pub url: &'static str,
-    pub taille: u64,
+    url: &'static str,
+    taille: u64,
     empreinte: &'static str,
+    /// Ce qui est déjà téléchargé, pour reprendre après une coupure.
+    part: String,
     fichiers: Vec<(&'static str, u64)>,
 }
-pub fn sons() -> Sons {
+/// Un paquet par version : une mise à jour ne prend que les sons qui manquent.
+pub fn sons() -> Vec<Sons> {
+    let mut paquets: Vec<Sons> = vec![];
     let mut l = include_str!("../sons.txt").lines();
-    let url = l.next().unwrap();
-    let (taille, empreinte) = l.next().unwrap().split_once(' ').unwrap();
-    let fichiers = l.filter_map(|l| l.split_once(' ')).map(|(n, f)| (f, n.parse().unwrap())).collect();
-    Sons { url, taille: taille.parse().unwrap(), empreinte, fichiers }
+    while let Some(ligne) = l.next() {
+        if ligne.starts_with("https:") {
+            let (taille, empreinte) = l.next().unwrap().split_once(' ').unwrap();
+            let part = if paquets.is_empty() { MORCEAU.into() } else { format!("sons-{}.part", paquets.len() + 1) };
+            paquets.push(Sons { url: ligne, taille: taille.parse().unwrap(), empreinte, part, fichiers: vec![] });
+        } else if let Some((n, f)) = ligne.split_once(' ') {
+            paquets.last_mut().unwrap().fichiers.push((f, n.parse().unwrap()));
+        }
+    }
+    paquets
+}
+/// Les paquets qui manquent dans ce dossier.
+pub fn manquants(dossier: &Path) -> Vec<Sons> {
+    sons().into_iter().filter(|s| !s.presents(dossier)).collect()
+}
+pub fn a_prendre(dossier: &Path) -> u64 {
+    manquants(dossier).iter().map(|s| s.reste_a_prendre(dossier)).sum()
 }
 impl Sons {
-    pub fn presents(&self, dossier: &Path) -> bool {
+    fn presents(&self, dossier: &Path) -> bool {
         self.fichiers.iter().filter(|(f, _)| f.ends_with(".sf2")).all(|(f, n)| fs::metadata(dossier.join(f)).is_ok_and(|m| m.len() == *n))
     }
     fn ouverts(&self) -> u64 {
         self.fichiers.iter().map(|f| f.1).sum()
     }
     /// Le zip complet, posé à côté de l'installateur : rien à télécharger.
-    pub fn a_cote(&self) -> Option<PathBuf> {
+    fn a_cote(&self) -> Option<PathBuf> {
         let p = std::env::current_exe().ok()?.with_file_name(self.url.rsplit('/').next()?);
         fs::metadata(&p).is_ok_and(|m| m.len() == self.taille).then_some(p)
     }
     fn commence(&self, dossier: &Path) -> u64 {
-        fs::metadata(dossier.join(MORCEAU)).map_or(0, |m| m.len()).min(self.taille)
+        fs::metadata(dossier.join(&self.part)).map_or(0, |m| m.len()).min(self.taille)
     }
-    pub fn reste_a_prendre(&self, dossier: &Path) -> u64 {
+    fn reste_a_prendre(&self, dossier: &Path) -> u64 {
         if self.a_cote().is_some() { 0 } else { self.taille - self.commence(dossier) }
     }
 }
@@ -173,9 +190,10 @@ fn poids(z: &mut Zip) -> u64 {
 /// (place qu'il faut, place libre)
 pub fn place(c: &Choix) -> (u64, u64) {
     let mut besoin = contenu().map_or(0, |mut z| poids(&mut z)) + 20_000_000;
-    let s = sons();
-    if c.sons && !s.presents(&c.dossier) {
-        besoin += s.ouverts() + s.reste_a_prendre(&c.dossier);
+    if c.sons {
+        let m = manquants(&c.dossier);
+        // Chaque zip est effacé avant de passer au suivant.
+        besoin += m.iter().map(Sons::ouverts).sum::<u64>() + m.iter().map(|s| s.reste_a_prendre(&c.dossier)).max().unwrap_or(0);
     }
     let mut libre = u64::MAX;
     if let Some(d) = c.dossier.ancestors().find(|d| d.is_dir()) {
@@ -256,17 +274,11 @@ pub fn installer(c: &Choix, s: &Suivi) -> Fin {
     if let Err(e) = selah(c, s) {
         return Fin::Echec(e);
     }
-    let g = sons();
-    if g.presents(d) {
-        // Déjà là, même posés à la main : ce sont les nôtres, ils partiront avec le reste.
+    // Déjà là, même posés à la main : ce sont les nôtres, ils partiront avec le reste.
+    for g in sons().iter().filter(|g| g.presents(d)) {
         let _ = noter(d, g.fichiers.iter().map(|f| f.0.to_owned()));
-        let _ = inscrire(d);
-        return Fin::Fini;
     }
-    if !c.sons {
-        return Fin::Fini;
-    }
-    let r = grands_sons(d, s);
+    let r = if c.sons { manquants(d).iter().try_for_each(|g| grands_sons(g, d, s)) } else { Ok(()) };
     let _ = inscrire(d);
     match r {
         Ok(()) => Fin::Fini,
@@ -280,7 +292,7 @@ fn selah(c: &Choix, s: &Suivi) -> Result<(), String> {
     let debut = z.offset();
     s.debut(t("Copie de Selah", "Copying Selah"), poids(&mut z));
     fs::create_dir_all(d).map_err(dire)?;
-    noter(d, ["selah.ico", SORTIE, MORCEAU].map(str::to_owned)).map_err(dire)?;
+    noter(d, ["selah.ico", SORTIE].map(str::to_owned).into_iter().chain(sons().into_iter().map(|g| g.part))).map_err(dire)?;
     sortir(z, d, s)?;
     fs::write(d.join("selah.ico"), include_bytes!("../selah.ico")).map_err(dire)?;
     // Pour désinstaller, ce même programme, sans ce qu'il transportait.
@@ -334,9 +346,8 @@ fn inscrire(d: &Path) -> windows_registry::Result<()> {
     k.set_u32("NoRepair", 1)
 }
 
-fn grands_sons(d: &Path, s: &Suivi) -> Result<(), String> {
-    let g = sons();
-    let part = d.join(MORCEAU);
+fn grands_sons(g: &Sons, d: &Path, s: &Suivi) -> Result<(), String> {
+    let part = d.join(&g.part);
     let a_cote = g.a_cote();
     let abimes = if a_cote.is_some() {
         t("Le zip des sons posé à côté est abîmé. Enlève-le, je les téléchargerai.", "The sounds zip next to this file is damaged. Remove it and I'll download them.")
@@ -346,7 +357,7 @@ fn grands_sons(d: &Path, s: &Suivi) -> Result<(), String> {
     let zip = match a_cote {
         Some(p) => p,
         None => {
-            telecharger(&g, d, s)?;
+            telecharger(g, d, s)?;
             part.clone()
         }
     };
@@ -373,21 +384,25 @@ fn grands_sons(d: &Path, s: &Suivi) -> Result<(), String> {
     Ok(())
 }
 
+pub fn telechargement() -> &'static str {
+    t("Téléchargement des sons", "Downloading the sounds")
+}
+
 /// Avec le `curl` de Windows. Une coupure ne fait rien perdre : on repart de ce qui est déjà là.
 fn telecharger(g: &Sons, d: &Path, s: &Suivi) -> Result<(), String> {
-    let part = d.join(MORCEAU);
+    let part = d.join(&g.part);
     let ici = || fs::metadata(&part).map_or(0, |m| m.len());
     if ici() > g.taille {
         let _ = fs::remove_file(&part);
     }
-    s.debut(t("Téléchargement des sons", "Downloading the sounds"), g.taille);
+    s.debut(telechargement(), g.taille);
     let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\curl.exe");
-    let url = std::env::var("SELAH_SONS_URL").unwrap_or(g.url.into());
+    let url = std::env::var("SELAH_SONS_URL").map_or(g.url.into(), |u| format!("{u}/{}", g.url.rsplit('/').next().unwrap()));
     let mut dernier = Instant::now();
     while ici() < g.taille {
         let avant = ici();
         let mut p = Command::new(&curl)
-            .args(["-sSLf", "--connect-timeout", "20", "--speed-limit", "200", "--speed-time", "40", "-C", "-", "-o", MORCEAU, &url])
+            .args(["-sSLf", "--connect-timeout", "20", "--speed-limit", "200", "--speed-time", "40", "-C", "-", "-o", &g.part, &url])
             .current_dir(d)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
