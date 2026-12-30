@@ -12,6 +12,7 @@ use crate::jobs::{Done, Found, Jobs, Key};
 use crate::input::{Input, InputSet};
 use crate::midi::{Event, Midi};
 use crate::model::*;
+use crate::rhythm::Rhythm;
 use crate::recorder::{self, Recorder, Take};
 use crate::synth::{Synth, Timbre};
 use crate::{luxe, sf2, vst};
@@ -117,6 +118,8 @@ pub struct Core {
     want_shot: Option<(usize, u32)>,
     want_preview: Option<u32>,
     pub previewing: Option<u32>,
+    /// La version du rythme qu'on écoute : change à chaque retouche.
+    heard: Option<Key>,
     pub importing: usize,
     drop_on: VecDeque<(PathBuf, usize)>,
 
@@ -217,6 +220,7 @@ impl Core {
             clock: 0,
             want_shot: None,
             want_preview: None,
+            heard: None,
             previewing: None,
             importing: 0,
             drop_on: VecDeque::new(),
@@ -862,6 +866,11 @@ impl Core {
         }
         let Some(s) = self.project.sound(id).cloned() else { return };
         self.previewing = Some(id);
+        self.heard = None;
+        if s.rhythm.is_some() {
+            self.send(Cmd::PreviewStop);
+            return;
+        }
         if let Some(clip) = self.raw_clip(id) {
             let (a, b) = s.range(clip.len());
             self.send(Cmd::Preview(clip, a, b, s.kind != Kind::Effet));
@@ -873,6 +882,7 @@ impl Core {
     pub fn stop_preview(&mut self) {
         self.previewing = None;
         self.want_preview = None;
+        self.heard = None;
         self.send(Cmd::PreviewStop);
     }
 
@@ -1024,9 +1034,44 @@ impl Core {
         }
         if let Some(s) = self.project.sound(id) {
             self.reading.insert(id);
-            self.jobs.decode(prio, id, self.store.sounds().join(&s.file));
+            match s.rhythm.is_some() {
+                true => self.jobs.beat_raw(prio, Key::new(s, s.bpm(), 0), s.clone(), self.kit()),
+                false => self.jobs.decode(prio, id, self.store.sounds().join(&s.file)),
+            }
         }
     }
+    /// La banque où sont les tambours.
+    fn kit(&self) -> Option<PathBuf> {
+        luxe::bank("tambours", &self.store.root, self.project.settings.luxe.as_deref())
+    }
+    /// La version d'écoute d'un rythme écrit.
+    fn beat_key(&self, id: u32) -> Option<Key> {
+        let s = self.project.sound(id)?;
+        Some(Key::new(s, s.rhythm.as_ref()?.bpm, 0))
+    }
+    /// Où en est l'écoute d'un son, de 0 à 1.
+    pub fn preview_at(&self, id: u32) -> Option<f32> {
+        let k = self.heard.filter(|k| k.sound == id && self.previewing == Some(id))?;
+        Some((self.status.preview_at.load(Relaxed) as f32 / k.len.max(1) as f32).min(1.0))
+    }
+    /// Retouche un rythme ; tout ce qui le joue suit.
+    pub fn set_rhythm(&mut self, id: u32, r: Rhythm) {
+        if let Some(s) = self.project.sound_mut(id) {
+            (s.beats, s.length) = (r.beats(), r.beats() * 60.0 / r.bpm);
+            s.rhythm = Some(r);
+            self.raw.remove(&id);
+        }
+    }
+    pub fn new_rhythm(&mut self, name: &str, r: Rhythm) -> u32 {
+        self.snapshot("nouveau rythme");
+        let taken = |n: &str| self.project.sounds.iter().any(|s| s.name == n);
+        let name = (1..).map(|i| if i == 1 { name.to_string() } else { format!("{name} {i}") }).find(|n| !taken(n)).unwrap();
+        let id = self.project.new_id();
+        self.project.sounds.push(Sound { id, name, ..Sound::default() });
+        self.set_rhythm(id, r);
+        id
+    }
+
     /// Son brut s'il est en mémoire.
     pub fn raw_clip(&mut self, id: u32) -> Option<Clip> {
         self.clock += 1;
@@ -1084,7 +1129,7 @@ impl Core {
 
     /// Tout ce qui doit être prêt : ce qui joue d'abord, puis la page entière.
     fn wishes(&self) -> Vec<(Key, u32)> {
-        let mut v: Vec<(Key, u32)> = vec![];
+        let mut v: Vec<(Key, u32)> = self.previewing.and_then(|id| self.beat_key(id)).map(|k| (k, 1)).into_iter().collect();
         let home = self.stored().map(|p| p.key).unwrap_or(self.live.key);
         for i in 0..TRACKS {
             if let Some(k) = self.want(&self.live, i, self.settled.0, self.settled.1, home) {
@@ -1118,9 +1163,14 @@ impl Core {
             if self.made.contains_key(k) || self.busy.contains(k) || self.broken.contains_key(&k.sound) {
                 continue;
             }
+            let Some(s) = self.project.sound(k.sound).cloned() else { continue };
+            if s.rhythm.is_some() {
+                self.busy.insert(*k);
+                self.jobs.beat(*prio, *k, s, self.kit());
+                continue;
+            }
             match self.raw_clip(k.sound) {
                 Some(raw) => {
-                    let Some(s) = self.project.sound(k.sound).cloned() else { continue };
                     self.busy.insert(*k);
                     self.jobs.render(*prio, *k, s, raw);
                 }
@@ -1273,6 +1323,10 @@ impl Core {
         let strip = |p: &mut Preset| p.rack.retain(|u| u.slot != id);
         strip(&mut self.live);
         self.project.banks.iter_mut().flat_map(|b| b.presets.iter_mut().flatten()).for_each(strip);
+    }
+    /// Tous les instruments de ce son sont branchés, prêts à jouer.
+    pub fn loaded(&self, patch: u32) -> bool {
+        self.project.patch(patch).is_some_and(|p| p.layers.iter().all(|l| self.sent_rack.contains_key(&l.slot)))
     }
     /// Nom de l'instrument en cours de chargement.
     pub fn loading(&self) -> Option<&str> {
@@ -1442,6 +1496,18 @@ impl Core {
         for p in &mut self.rack {
             p.service(&self.store.slot_state(p.id));
         }
+        if let Some(k) = self.previewing.and_then(|id| self.beat_key(id)) {
+            if self.broken.contains_key(&k.sound) {
+                self.stop_preview();
+            } else if self.heard != Some(k)
+                && let Some((clip, _)) = self.made.get(&k)
+            {
+                let clip = clip.clone();
+                let n = clip.len();
+                let fresh = self.heard.replace(k).is_none_or(|h| h.sound != k.sound);
+                self.send(if fresh { Cmd::Preview(clip, 0, n, true) } else { Cmd::PreviewSwap(clip) });
+            }
+        }
         if self.previewing.is_some() && self.want_preview.is_none() && !self.status.preview.load(Relaxed) && self.outbox.is_empty() {
             self.check_preview();
         }
@@ -1534,6 +1600,7 @@ impl Core {
             }
             Done::Decoded(id, Err(e)) => {
                 self.reading.remove(&id);
+                self.busy.retain(|k| k.sound != id);
                 let name = self.project.sound(id).map(|s| s.name.clone()).unwrap_or_default();
                 self.warn(format!("{name} : {e}"));
                 self.broken.insert(id, e);

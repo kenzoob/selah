@@ -2,7 +2,7 @@
 
 use crate::core::Core;
 use crate::model::*;
-use crate::ui::{instruments, picker, play, record, settings, sounds, style, tempo};
+use crate::ui::{choix, instruments, picker, play, record, settings, sounds, style, tempo};
 use crate::ui::style::*;
 use eframe::egui::*;
 use std::path::PathBuf;
@@ -30,6 +30,8 @@ pub struct App {
     pub core: Core,
     pub tab: Tab,
     pub picker: Option<picker::Picker>,
+    /// La page pour changer de son, quand elle est ouverte.
+    pub choice: Option<choix::Choice>,
     pub sounds: sounds::State,
     pub plugs: instruments::State,
     /// Mesure affichée : celle qui joue, pas celle qui attend.
@@ -53,6 +55,7 @@ impl App {
             core,
             tab: Tab::Play,
             picker: None,
+            choice: None,
             sounds: Default::default(),
             plugs: Default::default(),
             meter: Meter::default(),
@@ -220,7 +223,7 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         crate::shots::mouse(raw);
         // Pendant qu'on écrit un nom ou qu'une fenêtre est ouverte, le clavier ne joue pas.
-        if self.typing || self.picker.is_some() || Popup::is_any_open(ctx) {
+        if self.typing || self.picker.is_some() || self.choice.is_some() || Popup::is_any_open(ctx) {
             self.piano.quiet(&self.core.midi);
             return;
         }
@@ -254,7 +257,9 @@ impl eframe::App for App {
         self.core.tick();
         if self.tab != Tab::Instruments {
             self.piano.quiet(&self.core.midi);
-            self.core.trying = None;
+            if self.choice.is_none() {
+                self.core.trying = None;
+            }
         }
         // Le clavier dessiné n'est plus là pour relâcher sa touche.
         if (self.tab != Tab::Play || self.core.project.settings.loops_open)
@@ -296,6 +301,7 @@ impl eframe::App for App {
             Tab::Settings => settings::show(self, ui, area),
         }
         picker::show(self, ui.ctx());
+        choix::show(self, ui.ctx());
         if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
             ui.painter().rect_stroke(full.shrink(4.0), BIG, Stroke::new(3.0, l.accent), StrokeKind::Inside);
         }

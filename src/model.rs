@@ -47,6 +47,9 @@ pub struct Sound {
     pub end: f64,
     /// Durée totale du fichier, en secondes.
     pub length: f64,
+    /// Écrit coup par coup dans Selah : pas de fichier, tout se recalcule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rhythm: Option<crate::rhythm::Rhythm>,
 }
 
 impl Default for Sound {
@@ -63,6 +66,7 @@ impl Default for Sound {
             start: 0.0,
             end: 0.0,
             length: 0.0,
+            rhythm: None,
         }
     }
 }
@@ -152,8 +156,22 @@ impl Default for Pad {
     }
 }
 /// Les trois premiers sont calculés, les autres suivent `luxe::PADS`.
-pub const TIMBRES: [&str; 9] =
-    ["Chaud léger", "Clair léger", "Orgue", "Nappe chaude", "Nappe claire", "Nappe céleste", "Chœur", "Cordes", "Nappe profonde"];
+pub const TIMBRES: [&str; 14] = [
+    "Chaud léger",
+    "Clair léger",
+    "Orgue",
+    "Nappe chaude",
+    "Nappe claire",
+    "Nappe céleste",
+    "Chœur",
+    "Cordes",
+    "Nappe profonde",
+    "Nappe louange",
+    "Cordes d'église",
+    "Nappe analogique",
+    "Voix du ciel",
+    "Nappe étoilée",
+];
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 #[serde(default)]
@@ -587,6 +605,8 @@ pub struct Settings {
     pub multitrack: bool,
     /// Dossier où se trouvent « Banques » et « Loops ».
     pub luxe: Option<PathBuf>,
+    /// Les sons marqués d'une étoile.
+    pub favorites: Vec<u32>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -609,6 +629,7 @@ impl Default for Settings {
             touch: 1.0,
             keys_reverb: 0.0,
             keyboards: vec![],
+            favorites: vec![],
             loops_open: false,
             binds: vec![],
             programs: Programs::Sons,
@@ -687,6 +708,12 @@ impl Project {
     pub fn repair(&mut self) {
         let max = self.sounds.iter().map(|s| s.id).chain(self.rack.iter().map(|r| r.id)).chain(self.patches.iter().map(|p| p.id)).max();
         self.next_id = self.next_id.max(max.unwrap_or(0));
+        for s in &mut self.sounds {
+            if let Some(r) = &mut s.rhythm {
+                r.repair();
+                (s.beats, s.start, s.end, s.length) = (r.beats(), 0.0, 0.0, r.beats() * 60.0 / r.bpm);
+            }
+        }
         self.built_in();
         self.voices.resize(PATCHES, None);
         if self.version < 2 {

@@ -31,7 +31,7 @@ const fn s(name: &'static str, file: &'static str, program: i32, spare: &'static
     Luxe { name, file, program, spare, effect: Effect::Aucun, gain_db, cents: 0.0 }
 }
 
-pub static ALL: [Luxe; 37] = [
+pub static ALL: [Luxe; 74] = [
     s("Grand piano", "pianos", 0, "piano", 6.5),
     s("Piano doux", "pianos", 1, "piano", 6.2),
     s("Piano feutré", "pianos", 2, "feutre", 7.9),
@@ -69,10 +69,95 @@ pub static ALL: [Luxe; 37] = [
     s("Cloches", "synthes", 5, "cloches", 9.6),
     s("Harpe", "harpe", 0, "guitare", 10.6),
     s("Glockenspiel", "harpe", 1, "cloches", 2.9),
+    s("Piano Headroom", "headroom", 0, "piano", 13.5),
+    s("Piano Headroom scène", "headroom", 1, "brillant", 13.5),
+    s("Piano Headroom doux", "headroom", 2, "piano", 13.2),
+    s("Nappe louange", "nappe-louange", 0, "nappe", 12.3),
+    s("Cordes d'église", "nappe-orchestre", 0, "cordes", 12.4),
+    s("Nappe analogique", "nappe-juno", 0, "nappe", 11.6),
+    s("Voix du ciel", "nappe-voix", 0, "choeur", 12.1),
+    s("Nappe étoilée", "nappe-etoiles", 0, "nappe", 12.8),
+    s("Orgue d'église", "orgues", 0, "orgue", 2.9),
+    s("Orgue doux", "orgues", 1, "orgue", 5.2),
+    s("Marimba", "lames", 0, "kalimba", 15.8),
+    s("Vibraphone", "lames", 1, "cloches", 5.5),
+    s("Vibraphone doux", "lames", 2, "cloches", 5.5),
+    s("Xylophone", "lames", 3, "kalimba", 8.3),
+    s("Balafon", "lames", 4, "kalimba", 8.3),
+    s("Kalimba", "lames", 5, "kalimba", 17.4),
+    s("Steel drum", "lames", 6, "cloches", 8.7),
+    s("Carillon", "lames", 7, "cloches", 12.1),
+    s("Cloches tubulaires", "lames", 8, "cloches", 6.5),
+    s("Guitare nylon", "guitares", 0, "guitare", 14.4),
+    s("Guitare folk", "guitares", 1, "guitare", 18.0),
+    s("Guitare électrique", "guitares", 2, "guitare", 5.8),
+    Luxe { effect: Effect::Chorus, ..s("Guitare chorus", "guitares", 3, "guitare", 6.3) },
+    s("Basse aux doigts", "basses", 0, "basse", 9.0),
+    s("Basse au médiator", "basses", 1, "basse", 11.0),
+    s("Contrebasse", "basses", 2, "basse", 12.0),
+    s("Basse synthé", "basses", 3, "basse", 8.0),
+    s("Basse ronde", "basses", 4, "basse", 6.0),
+    s("Flûte", "vents-doux", 0, "choeur", 6.0),
+    s("Harmonica", "vents-doux", 1, "orgue", 6.8),
+    s("Piano FM", "synthes-80", 0, "electrique", 9.2),
+    Luxe { effect: Effect::Chorus, ..s("Piano FM chorus", "synthes-80", 1, "electrique", 9.6) },
+    s("Cuivres synthé", "synthes-80", 2, "cuivres", 10.4),
+    s("Cuivres larges", "synthes-80", 3, "cuivres", 1.6),
+    s("Cordes synthé", "synthes-80", 4, "cordes", 11.0),
+    s("Percussions", "tambours", 0, "kalimba", 14.0),
+    s("Talking drum", "tambours", 1, "basse", 12.0),
 ];
 
 /// Les banques de la nappe tenue, dans l'ordre de `model::TIMBRES` à partir du quatrième.
-pub const PADS: [&str; 6] = ["nappe-chaude", "nappe-claire", "nappe-celeste", "nappe-choeur", "nappe-cordes", "nappe-profonde"];
+pub const PADS: [&str; 11] = [
+    "nappe-chaude",
+    "nappe-claire",
+    "nappe-celeste",
+    "nappe-choeur",
+    "nappe-cordes",
+    "nappe-profonde",
+    "nappe-louange",
+    "nappe-orchestre",
+    "nappe-juno",
+    "nappe-voix",
+    "nappe-etoiles",
+];
+
+/// Les rayons où l'on cherche un son, dans l'ordre où on les demande au culte.
+pub const FAMILIES: [&str; 11] = [
+    "Pianos",
+    "Pianos électriques",
+    "Orgues",
+    "Nappes",
+    "Cordes et chœurs",
+    "Marimba et cloches",
+    "Guitares",
+    "Basses",
+    "Vents",
+    "Synthés",
+    "Percussions",
+];
+
+impl Luxe {
+    pub fn family(&self) -> &'static str {
+        match (self.file, self.name) {
+            (_, "Piano cristal" | "Piano FM" | "Piano FM chorus") => "Pianos électriques",
+            (_, "Cloches") => "Marimba et cloches",
+            (_, "Chœur ambiant" | "Cordes vintage" | "Cordes d'église" | "Voix du ciel" | "Cordes synthé") => "Cordes et chœurs",
+            ("pianos" | "headroom", _) => "Pianos",
+            ("rhodes" | "epianos", _) => "Pianos électriques",
+            ("orgues", _) => "Orgues",
+            ("cordes", _) => "Cordes et chœurs",
+            ("lames" | "harpe", _) => "Marimba et cloches",
+            ("guitares", _) => "Guitares",
+            ("basses", _) => "Basses",
+            ("cuivres" | "saxophones" | "vents-doux", _) => "Vents",
+            ("tambours", _) => "Percussions",
+            (f, _) if f.starts_with("nappe") => "Nappes",
+            _ => "Synthés",
+        }
+    }
+}
 
 impl Luxe {
     /// Son adresse dans le projet, la même sur tous les ordinateurs.
@@ -106,9 +191,12 @@ pub fn bank(file: &str, root: &Path, last: Option<&Path>) -> Option<PathBuf> {
     places(root, last).into_iter().map(|d| d.join("Banques").join(format!("{file}.sf2"))).find(|p| p.is_file())
 }
 
-/// Le dossier qui contient toutes les banques, pour s'en souvenir.
+/// Les sons livrés avec la 1.1 ; les suivants peuvent manquer sans rien bloquer.
+pub const OLD: usize = 37;
+
+/// Le dossier qui contient les banques, pour s'en souvenir.
 pub fn home(root: &Path, last: Option<&Path>) -> Option<PathBuf> {
-    let full = |d: &PathBuf| ALL.iter().all(|l| d.join("Banques").join(format!("{}.sf2", l.file)).is_file());
+    let full = |d: &PathBuf| ALL[..OLD].iter().all(|l| d.join("Banques").join(format!("{}.sf2", l.file)).is_file());
     places(root, last).into_iter().find(full)
 }
 

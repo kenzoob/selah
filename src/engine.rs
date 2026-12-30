@@ -7,12 +7,12 @@ use crate::input::{Input, InputSet};
 use crate::model::{ClickOut, Insert, Meter, Quantize, Role, SHOTS, SRF, TRACKS};
 use crate::pad::{Drone, Pad};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 pub const BLOCK: usize = 128;
 const VOICES: usize = 3;
 const SHOT_VOICES: usize = 16;
-pub const RACK: usize = 96;
+pub const RACK: usize = 256;
 /// Pistes d'un enregistrement : tout, boucles, fonds, instruments, effets, voix.
 pub const STEMS: usize = 6;
 pub type Stems = [Frame; STEMS];
@@ -151,6 +151,8 @@ pub enum Cmd {
     Silence,
     Shot(usize, Clip, usize, usize, f32),
     Preview(Clip, usize, usize, bool),
+    /// Le même son retouché : on continue là où on en était.
+    PreviewSwap(Clip),
     PreviewStop,
     Master(f32),
     Config { click_out: ClickOut, click_gain: f32, click_sub: bool, count_in: bool, crossfade: f32, fade_out: f32 },
@@ -191,6 +193,7 @@ pub struct Status {
     pub pending: AtomicU64,
     pub shots: AtomicU32,
     pub preview: AtomicBool,
+    pub preview_at: AtomicUsize,
     pub notes: AtomicU32,
     /// Compteur de messages MIDI reçus, pour le témoin.
     pub midi: AtomicU32,
@@ -709,6 +712,18 @@ impl Engine {
                 env.go(1.0, 0.003);
                 self.preview = Shot { clip: Some(clip), pos: a, end: b, from: a, looped, gain: 1.0, env, slot: usize::MAX };
             }
+            Cmd::PreviewSwap(clip) => {
+                let p = &mut self.preview;
+                if p.clip.is_some() && p.looped {
+                    p.pos = (p.pos as f64 * clip.len() as f64 / p.end.max(1) as f64) as usize % clip.len().max(1);
+                    (p.from, p.end) = (0, clip.len());
+                    if let Some(c) = p.clip.replace(clip) {
+                        self.bin(Trash::Clip(c));
+                    }
+                } else {
+                    self.bin(Trash::Clip(clip));
+                }
+            }
             Cmd::PreviewStop => self.preview.env.go(0.0, 0.05),
             Cmd::Master(g) => self.master.go(g, 0.03),
             Cmd::Config { click_out, click_gain, click_sub, count_in, crossfade, fade_out } => {
@@ -1081,6 +1096,7 @@ impl Engine {
         st.pending.store(self.pending.as_ref().map(|p| p.0.id).unwrap_or(0), Relaxed);
         st.scene.store(self.scene, Relaxed);
         st.preview.store(self.preview.clip.is_some(), Relaxed);
+        st.preview_at.store(self.preview.pos, Relaxed);
         let on = self
             .shots
             .iter()

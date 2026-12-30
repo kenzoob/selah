@@ -1,3 +1,5 @@
+pub mod choix;
+pub mod grille;
 pub mod instruments;
 pub mod jeu;
 pub mod picker;

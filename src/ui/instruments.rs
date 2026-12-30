@@ -23,6 +23,12 @@ pub struct State {
     choice: Option<(PathBuf, Vec<(String, String, Role)>)>,
     error: Option<String>,
 }
+impl State {
+    /// La page s'ouvre directement sur l'ajout.
+    pub fn adding() -> Self {
+        Self { adding: true, ..Default::default() }
+    }
+}
 
 /// Touches physiques, de Do à Ré dièse au-dessus : la rangée du milieu fait les blanches.
 const KEYS: [Key; 16] = [
@@ -169,7 +175,7 @@ fn sounds(app: &mut App, ui: &mut Ui, r: Rect) {
     let mut c = Cut(r);
     let mut h = Cut(c.top(H));
     if button(ui, h.right(136.0), "Ajouter un son…", Tone::Plain).on_hover_text("Un VST3, ou un son pris dans une banque .sf2").clicked() {
-        app.plugs = State { adding: true, ..Default::default() };
+        app.plugs = State::adding();
     }
     text(ui, h.0, Align2::LEFT_CENTER, "Mes sons", body(T_BIG), l.text);
     c.skip(vec2(0.0, 8.0));

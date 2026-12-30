@@ -1,5 +1,6 @@
 //! Sous les huit sons : ce que font les deux mains, et le clavier tel qu'il est branché.
 
+use super::choix::{Choice, Place, neighbour, put};
 use super::style::*;
 use super::style::text;
 use crate::app::{App, Tab};
@@ -179,27 +180,32 @@ fn part(app: &mut App, ui: &mut Ui, r: Rect, n: usize) {
 
     let foot = c.bottom(ROW);
     let mut mid = Cut(c.0);
-    let slot = mid.right(34.0);
-    let slot = Rect::from_center_size(slot.center(), vec2(34.0, ROW.min(slot.height())));
-    let pick = button(ui, slot, "", Tone::Quiet).on_hover_text("Choisir un autre son");
-    let o = slot.center();
-    let tint = if pick.hovered() { l.text } else { l.soft };
-    ui.painter().add(Shape::convex_polygon(vec![o + vec2(-5.5, -3.0), o + vec2(5.5, -3.0), o + vec2(0.0, 4.0)], tint, Stroke::NONE));
+    let place = if n == 0 { Place::Voice(app.core.voice) } else { Place::Second };
+    let tall = ROW.min(mid.0.height());
+    let side = |r: Rect| Rect::from_center_size(r.center(), vec2(r.width(), tall));
     let mut take = None;
-    Popup::menu(&pick).show(|ui| {
-        ui.set_max_width(260.0);
-        ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
-            for p in &app.core.project.patches {
-                if ui.selectable_label(patch.as_ref().is_some_and(|q| q.id == p.id), &p.name).clicked() {
-                    take = Some(p.id);
-                    ui.close();
-                }
-            }
-        });
-    });
-    let name = patch.as_ref().map_or("Aucun son choisi", |p| p.name.as_str());
+    // Le son d'à côté, sans ouvrir de page.
+    let next = side(mid.right(30.0));
+    mid.0.max.x -= 4.0;
+    let prev = side(mid.right(30.0));
+    mid.0.max.x -= 8.0;
+    for (r, step, tip) in [(prev, -1, "Le son d'avant dans la même famille"), (next, 1, "Le son suivant dans la même famille")] {
+        let resp = button(ui, r, "", Tone::Quiet).on_hover_text(tip);
+        let (o, d) = (r.center(), step as f32);
+        let tint = if resp.hovered() { l.text } else { l.soft };
+        ui.painter().add(Shape::convex_polygon(vec![o + vec2(-3.0 * d, -5.5), o + vec2(-3.0 * d, 5.5), o + vec2(4.0 * d, 0.0)], tint, Stroke::NONE));
+        if resp.clicked() {
+            take = patch.as_ref().and_then(|p| neighbour(&app.core.project, p.id, step));
+        }
+    }
+    let name = patch.as_ref().map_or("Choisir un son", |p| p.name.as_str());
     let size = if two { 21.0 } else { 30.0 };
-    text(ui, mid.0, Align2::LEFT_CENTER, name, body(size), if patch.is_some() { l.text } else { l.faint });
+    let pick = ui.interact(side(mid.0), Id::new(("nom-du-son", n)), Sense::click()).on_hover_text("Changer de son");
+    let tint = if pick.hovered() { l.accent } else if patch.is_some() { l.text } else { l.faint };
+    text(ui, mid.0, Align2::LEFT_CENTER, name, body(size), tint);
+    if pick.clicked() {
+        app.choice = Some(Choice::open(app, place));
+    }
 
     if two {
         let mut f = Cut(foot);
@@ -216,24 +222,16 @@ fn part(app: &mut App, ui: &mut Ui, r: Rect, n: usize) {
         }
     } else if let Some(p) = &patch {
         let mut f = Cut(foot);
+        if chip(ui, &mut f, "Changer de son", Tone::Plain).on_hover_text("Tous les sons, rangés par famille").clicked() {
+            app.choice = Some(Choice::open(app, place));
+        }
         if chip(ui, &mut f, "Régler ce son", Tone::Plain).on_hover_text("Ouvre le VST et ses réglages").clicked() {
             app.tab = Tab::Instruments;
             app.core.trying = Some(p.id);
         }
     }
     if let Some(id) = take {
-        if n == 1 {
-            app.core.set_second(id);
-        } else {
-            let was = std::mem::replace(&mut app.core.part, 0);
-            let at = app.core.voices().iter().position(|v| *v == Some(id)).unwrap_or_else(|| {
-                let v = app.core.voice;
-                app.core.put_voice(v, Some(id));
-                v
-            });
-            app.core.set_voice(at);
-            app.core.part = was;
-        }
+        put(app, place, id);
     }
 }
 

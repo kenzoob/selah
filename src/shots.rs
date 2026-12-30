@@ -116,8 +116,19 @@ impl Shots {
             Mouse(596.0, 357.0, Some(true)),
             Mouse(596.0, 357.0, Some(false)),
             Wait(200),
-            Shot("l-menu-son"),
-            Press(Key::Escape),
+            Run(|a| { let c = crate::ui::choix::Choice::open(a, crate::ui::choix::Place::Voice(0)); a.choice = Some(c); }),
+            Wait(300),
+            Shot("l-choix"),
+            Run(|a| a.choice = None),
+            Run(|a| {
+                let id = a.core.project.sounds.iter().find(|s| s.name == "Alujo").map(|s| s.id);
+                a.sounds.chosen = id;
+                a.tab = crate::app::Tab::Sounds;
+                if let Some(id) = id { a.core.preview(id); }
+            }),
+            Wait(1500),
+            Shot("n-grille"),
+            Run(|a| { eprintln!("position d'écoute {:?}", a.sounds.chosen.and_then(|i| a.core.preview_at(i))); a.core.stop_preview(); a.tab = crate::app::Tab::Play; }),
             Mouse(1240.0, 560.0, Some(true)),
             Mouse(1240.0, 560.0, Some(false)),
             Wait(200),

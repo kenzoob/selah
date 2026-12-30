@@ -16,6 +16,7 @@ mod midi;
 mod model;
 mod pad;
 mod recorder;
+mod rhythm;
 mod sf2;
 #[cfg(debug_assertions)]
 mod shots;

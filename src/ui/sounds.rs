@@ -13,6 +13,7 @@ pub struct State {
     filter: String,
     /// Dessin du son choisi, gardé tant qu'on ne change pas de son ni de largeur.
     wave: Option<(u32, usize, Vec<(f32, f32)>)>,
+    pub grid: super::grille::State,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, area: Rect) {
@@ -29,10 +30,10 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect) {
     left.skip(vec2(0.0, 6.0));
     let foot = left.bottom(24.0);
     let gift = left.bottom(H);
-    if button(ui, gift, "Remettre les loops de Selah", Tone::Quiet).on_hover_text("Compas, lofi, louange : remet celles qui manquent dans ta réserve").clicked() {
+    if button(ui, gift, "Remettre les loops de Selah", Tone::Quiet).on_hover_text("Compas, lofi, louange, alujo : remet celles qui manquent dans ta réserve").clicked() {
         app.core.snapshot("loops de Selah");
         let core = &mut app.core;
-        let all = crate::demo::fill(&mut core.project, &core.store).and_then(|n| Ok(n + crate::upgrade::loops(&mut core.project, &core.store)?));
+        let all = crate::demo::fill(&mut core.project, &core.store).and_then(|n| Ok(n + crate::upgrade::loops(&mut core.project, &core.store)? + crate::upgrade::rhythms(&mut core.project, &core.store)));
         match all {
             Ok(0) => app.core.say("Elles y sont déjà toutes"),
             Ok(n) => app.core.say(format!("{n} sons remis")),
@@ -50,19 +51,40 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect) {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let w = ui.available_width() - 10.0;
-            for (kind, name) in KINDS {
-                let v = matching(app, &app.sounds.filter, kind);
-                if v.is_empty() {
+            let mut made = None;
+            // Les rythmes à écrire d'abord, puis les fichiers.
+            let groups = std::iter::once((Kind::Boucle, "Rythmes", true)).chain(KINDS.map(|(k, n)| (k, n, false)));
+            for (kind, name, written) in groups {
+                let mut v = matching(app, &app.sounds.filter, kind);
+                v.retain(|s| s.rhythm.is_some() == written);
+                if v.is_empty() && !written {
                     continue;
                 }
-                let r = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover()).0;
+                let r = ui.allocate_exact_size(vec2(w, if written { H } else { 30.0 }), Sense::hover()).0;
                 text(ui, r, Align2::LEFT_CENTER, &format!("{name}  {}", v.len()), body(T_SMALL), l.soft);
+                if written {
+                    let b = button(ui, r.with_min_x(r.max.x - 140.0).shrink2(vec2(0.0, 2.0)), "Écrire un rythme", Tone::Plain);
+                    Popup::menu(&b).show(|ui| {
+                        for (name, r) in crate::rhythm::models() {
+                            if ui.button(name).clicked() {
+                                made = Some((name, r));
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Grille vide").clicked() {
+                            made = Some(("Mon rythme", crate::rhythm::Rhythm { steps: 3, ..Default::default() }));
+                        }
+                    });
+                }
                 for s in v {
                     let r = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover()).0;
                     if sound_row(app, ui, r, &s, app.sounds.chosen == Some(s.id)).clicked() {
                         app.sounds.chosen = Some(s.id);
                     }
                 }
+            }
+            if let Some((name, r)) = made {
+                app.sounds.chosen = Some(app.core.new_rhythm(name, r));
             }
         });
     });
@@ -99,8 +121,30 @@ fn detail(app: &mut App, ui: &mut Ui, r: Rect, id: u32) {
         return;
     }
     h.0.max.x -= GAP;
+    if let Some(x) = &old.rhythm {
+        if button(ui, h.right(84.0), "Copier", Tone::Quiet).on_hover_text("En faire une version à toi sans toucher à celle-ci").clicked() {
+            app.sounds.chosen = Some(app.core.new_rhythm(&old.name, x.clone()));
+            return;
+        }
+        h.0.max.x -= GAP;
+    }
     ui.place(h.0, TextEdit::singleline(&mut s.name).vertical_align(Align::Center).margin(Margin::symmetric(9, 0)));
     c.skip(vec2(0.0, 14.0));
+    if old.rhythm.is_some() {
+        let v = c.bottom(H);
+        c.0.max.y -= 10.0;
+        volume(ui, v, "Volume du rythme", &mut s.gain_db, true);
+        if s != old {
+            let regain = s.gain_db != old.gain_db;
+            if let Some(x) = app.core.project.sound_mut(id) {
+                *x = s;
+            }
+            if regain {
+                app.core.regain(id);
+            }
+        }
+        return super::grille::show(app, ui, c.0, id);
+    }
 
     let wave = c.top((c.0.height() * 0.34).clamp(110.0, 260.0));
     waveform(app, ui, wave, &mut s);

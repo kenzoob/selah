@@ -19,6 +19,8 @@ pub struct Key {
     pub len: u32,
     pub semis: i8,
     cut: (u32, u32),
+    /// Empreinte d'un rythme écrit : une case changée, et la boucle se refait.
+    edit: u64,
 }
 
 impl Key {
@@ -26,7 +28,7 @@ impl Key {
         let free = s.kind != Kind::Boucle || s.beats <= 0.0;
         let len = if free { 0 } else { (s.beats * 60.0 / bpm * SRF).round() as u32 };
         let cut = ((s.start * SRF) as u32, (s.end * SRF) as u32);
-        Self { sound: s.id, free, len, semis: semis as i8, cut }
+        Self { sound: s.id, free, len, semis: semis as i8, cut, edit: s.rhythm.as_ref().map_or(0, |r| r.mark()) }
     }
 }
 
@@ -143,6 +145,19 @@ impl Jobs {
         self.push(prio, Some(key), move || Done::Rendered(key, Arc::new(render(&key, &sound, &raw))));
     }
 
+    /// Calcule un rythme écrit. Sans la banque de tambours, il est déclaré illisible.
+    pub fn beat(&mut self, prio: u32, key: Key, sound: Sound, kit: Option<PathBuf>) {
+        self.push(prio, Some(key), move || match played(&sound, kit.as_deref(), key.len as usize) {
+            Ok(v) => Done::Rendered(key, Arc::new(v)),
+            Err(e) => Done::Decoded(key.sound, Err(e)),
+        });
+    }
+
+    /// Le même, pour un rythme posé sur une touche d'effet.
+    pub fn beat_raw(&mut self, prio: u32, key: Key, sound: Sound, kit: Option<PathBuf>) {
+        self.push(prio, None, move || Done::Decoded(key.sound, played(&sound, kit.as_deref(), key.len as usize).map(Arc::new)));
+    }
+
     pub fn import(&mut self, path: PathBuf, as_kind: Option<Kind>) {
         self.push(5, None, move || Done::Imported(import(path, as_kind)));
     }
@@ -198,6 +213,11 @@ fn calm() {
 }
 #[cfg(not(windows))]
 fn calm() {}
+
+pub fn played(s: &Sound, kit: Option<&Path>, len: usize) -> Result<Vec<Frame>, String> {
+    let r = s.rhythm.as_ref().ok_or("ce son n'est pas un rythme")?;
+    crate::rhythm::render(r, kit.ok_or("il manque la banque « tambours » dans le dossier Banques")?, len)
+}
 
 pub fn render(key: &Key, s: &Sound, raw: &[Frame]) -> Vec<Frame> {
     let (a, b) = s.range(raw.len());

@@ -1,11 +1,12 @@
 //! La version 1.1 : les sons de luxe, les vraies nappes et les nouvelles boucles entrent dans
 //! un projet existant. Ce que tu as choisi toi-même ne bouge pas.
 
-use crate::luxe::{self, ALL};
+use crate::luxe::{self, ALL, Luxe};
 use crate::model::*;
+use crate::rhythm::{self, Rhythm};
 use std::path::Path;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 const LIGHT: &str = " léger";
 
 /// Fichier, nom affiché, temps. Le tempo est dans le nom du fichier.
@@ -54,20 +55,36 @@ pub fn run(p: &mut Project, store: &Store) -> Result<bool, String> {
     if p.version >= VERSION {
         return Ok(false);
     }
-    // Déjà passé, puis rouvert avec l'ancienne version.
-    if p.rack.iter().any(|s| s.luxe().is_some()) {
-        p.version = VERSION;
-        return Ok(false);
-    }
     let (root, last) = (store.root.as_path(), p.settings.luxe.clone());
+    let have = |l: &Luxe| luxe::bank(l.file, root, last.as_deref()).is_some();
+    // Déjà en 1.1 : on ajoute seulement ce qui manque, à la fin.
+    if p.rack.iter().any(|s| s.luxe().is_some()) {
+        if !ALL[luxe::OLD..].iter().any(have) {
+            return Ok(false);
+        }
+        store.keep("projet-avant-1.2.json").map_err(|e| e.to_string())?;
+        let mut q = p.clone();
+        for l in ALL[luxe::OLD..].iter().filter(|l| have(l)) {
+            if slot(&q, l.name).is_none() {
+                let x = simple(&mut q, l);
+                q.patches.push(x);
+            }
+        }
+        stage(&mut q);
+        q.version = VERSION;
+        q.repair();
+        *p = q;
+        return Ok(true);
+    }
     if luxe::home(root, last.as_deref()).is_none() || luxe::loops(root, last.as_deref()).is_none() {
         return Ok(false);
     }
     store.keep("projet-avant-1.1.json").map_err(|e| e.to_string())?;
     let mut q = p.clone();
     loops(&mut q, store)?;
-    sounds(&mut q);
+    sounds(&mut q, have);
     songs(&mut q);
+    stage(&mut q);
     q.version = VERSION;
     q.repair();
     *p = q;
@@ -79,12 +96,83 @@ fn slot(p: &Project, name: &str) -> Option<u32> {
     p.rack.iter().find(|s| s.path == l.path() && s.class_id.as_deref() == Some(&l.class())).map(|s| s.id)
 }
 
+/// L'instrument et le son simple qui le joue, repris s'ils existent déjà.
+fn simple(p: &mut Project, l: &Luxe) -> Patch {
+    let id = slot(p, l.name).unwrap_or_else(|| {
+        let id = p.new_id();
+        p.rack.push(Slot { id, name: l.name.into(), path: l.path(), class_id: Some(l.class()), role: Role::Instrument, insert: Insert::Instruments });
+        id
+    });
+    match alone(p, id) {
+        Some(i) => p.patches.remove(i),
+        None => Patch { id: p.new_id(), name: l.name.into(), layers: vec![Layer { slot: id, ..Default::default() }], program: None },
+    }
+}
+
+/// Les mélanges, les rythmes de tambour et leur page de louanges.
+fn stage(p: &mut Project) {
+    let mixes = [
+        ("Piano et louange", "Piano Headroom", "Nappe louange", -9.0),
+        ("Piano et cordes d'église", "Piano Headroom doux", "Cordes d'église", -9.0),
+        ("Piano FM et nappe", "Piano FM chorus", "Nappe analogique", -9.0),
+        ("Marimba et kalimba", "Marimba", "Kalimba", -6.0),
+    ];
+    for (name, a, b, gain_db) in mixes {
+        let (Some(a), Some(b)) = (slot(p, a), slot(p, b)) else { continue };
+        if !p.patches.iter().any(|x| x.name == name) {
+            let layers = vec![Layer { slot: a, ..Default::default() }, Layer { slot: b, gain_db, ..Default::default() }];
+            let id = p.new_id();
+            p.patches.push(Patch { id, name: name.into(), layers, program: None });
+        }
+    }
+    if ALL.iter().filter(|l| l.file == "tambours").all(|l| slot(p, l.name).is_none()) {
+        return;
+    }
+    let ids: Vec<(u32, &str, Rhythm)> = rhythm::models().into_iter().map(|(name, r)| (rhythm(p, name, r.clone()), name, r)).collect();
+    let patch = |n: &str| p.patches.iter().find(|x| x.name == n).map(|x| x.id);
+    let voices = ["Piano de scène", "Orgue", "Marimba", "Balafon", "Fanfare", "Guitare électrique", "Basse aux doigts", "Talking drum"].map(patch);
+    let mut presets: Vec<_> = ids
+        .iter()
+        .filter(|(_, name, _)| *name != "Cloche et shekere")
+        .map(|(id, name, r)| {
+            let mut q = Preset { name: (*name).into(), bpm: r.bpm, ..Default::default() };
+            q.tracks[0] = Track { sound: Some(*id), gain_db: -4.0, on: true };
+            q.voices.iter_mut().zip(voices).for_each(|(a, b)| *a = b);
+            Some(q)
+        })
+        .collect();
+    presets.resize(PRESETS, None);
+    p.banks.push(Bank { name: "Talking drum".into(), presets });
+}
+
+/// Remet les rythmes de Selah qui manquent. Rien si la banque de tambours est absente.
+pub fn rhythms(p: &mut Project, store: &Store) -> usize {
+    if luxe::bank("tambours", &store.root, p.settings.luxe.as_deref()).is_none() {
+        return 0;
+    }
+    let before = p.sounds.len();
+    for (name, r) in rhythm::models() {
+        rhythm(p, name, r);
+    }
+    p.sounds.len() - before
+}
+
+/// Ajoute un rythme écrit, sauf s'il y est déjà.
+pub fn rhythm(p: &mut Project, name: &str, r: Rhythm) -> u32 {
+    if let Some(s) = p.sounds.iter().find(|s| s.name == name && s.rhythm.is_some()) {
+        return s.id;
+    }
+    let id = p.new_id();
+    p.sounds.push(Sound { id, name: name.into(), beats: r.beats(), length: r.beats() * 60.0 / r.bpm, rhythm: Some(r), ..Default::default() });
+    id
+}
+
 /// Le son simple qui ne joue que cet instrument.
 fn alone(p: &Project, slot: u32) -> Option<usize> {
     p.patches.iter().position(|x| matches!(x.layers[..], [Layer { slot: s, .. }] if s == slot))
 }
 
-fn sounds(p: &mut Project) {
+fn sounds(p: &mut Project, have: impl Fn(&Luxe) -> bool) {
     // Les touches encore réglées comme au premier jour, avant que les noms changent.
     let first = [
         ("Grand piano", "Grand piano"),
@@ -117,16 +205,9 @@ fn sounds(p: &mut Project) {
 
     // Les nouveaux passent en tête de liste.
     let mut head = vec![];
-    for l in &ALL {
-        let id = slot(p, l.name).unwrap_or_else(|| {
-            let id = p.new_id();
-            p.rack.push(Slot { id, name: l.name.into(), path: l.path(), class_id: Some(l.class()), role: Role::Instrument, insert: Insert::Instruments });
-            id
-        });
-        head.push(match alone(p, id) {
-            Some(i) => p.patches.remove(i),
-            None => Patch { id: p.new_id(), name: l.name.into(), layers: vec![Layer { slot: id, ..Default::default() }], program: None },
-        });
+    for l in ALL.iter().filter(|l| have(l)) {
+        let x = simple(p, l);
+        head.push(x);
     }
     let mixes = [
         ("Piano et nappe", "Piano doux", "Nappe chaude", -9.0),

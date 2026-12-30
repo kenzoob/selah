@@ -1,10 +1,11 @@
 //! L'écran de jeu. Un seul chef : les huit sons du clavier, un chiffre chacun.
 
+use super::choix::{Choice, Place};
 use super::jeu;
 use super::picker::{Picker, Target};
 use super::style::*;
 use super::style::text;
-use crate::app::App;
+use crate::app::{App, Tab};
 use crate::model::*;
 use eframe::egui::*;
 
@@ -70,7 +71,7 @@ fn voices_head(app: &mut App, ui: &mut Ui, r: Rect) {
 fn voices(app: &mut App, ui: &mut Ui, r: Rect) {
     let l = look(ui);
     let mut hit = None;
-    let mut put = None;
+    let (mut open, mut tune, mut empty) = (None, None, None);
     let mut swap = None;
     let mut learn = None;
     let mode = app.core.hands().mode;
@@ -98,29 +99,28 @@ fn voices(app: &mut App, ui: &mut Ui, r: Rect) {
         }
         let mut menu = |ui: &mut Ui| {
             ui.set_max_width(260.0);
-            ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
-                for p in &app.core.project.patches {
-                    if ui.selectable_label(id == Some(p.id), &p.name).clicked() {
-                        put = Some((n, Some(p.id)));
-                        ui.close();
-                    }
-                }
-            });
-            ui.separator();
+            if ui.button("Changer ce son").clicked() {
+                open = Some(n);
+                ui.close();
+            }
+            if id.is_some() && ui.button("Régler ce son").clicked() {
+                tune = id;
+                ui.close();
+            }
             if ui.button("Relier à un bouton de mon clavier").clicked() {
                 learn = Some(n);
                 ui.close();
             }
             if id.is_some() && ui.button("Vider cette place").clicked() {
-                put = Some((n, None));
+                empty = Some(n);
                 ui.close();
             }
         };
         Popup::menu(&more).show(&mut menu);
-        if patch.is_none() {
-            Popup::menu(&resp).id(Id::new(("son-vide", n))).show(&mut menu);
-        }
         resp.context_menu(&mut menu);
+        if patch.is_none() && resp.clicked() && !on_corner {
+            open = Some(n);
+        }
 
         let fill = if on { l.accent } else if patch.is_some() { l.panel } else { l.bg };
         let line = if on || over { l.accent } else if other { l.text } else if resp.hovered() { l.soft } else if patch.is_some() { l.panel } else { l.line };
@@ -160,9 +160,15 @@ fn voices(app: &mut App, ui: &mut Ui, r: Rect) {
             text(ui, cell.shrink(6.0), Align2::RIGHT_BOTTOM, "en panne", body(T_SMALL), l.bad);
         }
     }
-    if let Some((n, p)) = put {
-        app.core.put_voice(n, p);
-        app.core.set_voice(n);
+    if let Some(n) = empty {
+        app.core.put_voice(n, None);
+    }
+    if tune.is_some() {
+        app.tab = Tab::Instruments;
+        app.core.trying = tune;
+    }
+    if let Some(n) = open {
+        app.choice = Some(Choice::open(app, Place::Voice(n)));
     } else if let Some((a, b)) = swap {
         app.core.swap_voices(a, b);
     } else if let Some(n) = hit {
